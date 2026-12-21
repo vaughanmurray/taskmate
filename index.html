@@ -1,37 +1,553 @@
+
 <!doctype html>
 <html lang="en-AU">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#102a56">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#102a56">
 <title>TaskMate — Local jobs. Real people.</title>
-<style>
-:root{--navy:#102a56;--blue:#2879ff;--ink:#17243a;--muted:#68758a;--line:#e5eaf2;--bg:#f4f7fb;--green:#11845b}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.shell{max-width:1120px;margin:auto;padding:0 20px}.top{background:var(--navy);color:#fff}.nav{height:72px;display:flex;align-items:center;justify-content:space-between;gap:16px}.brand{display:flex;align-items:center;gap:10px;font-weight:850;font-size:23px;letter-spacing:-.6px}.mark{height:38px;width:38px;border-radius:12px;background:var(--blue);display:grid;place-items:center;font-size:20px}.nav small{color:#c8d8f3}.hero{padding:32px 0 38px;display:grid;grid-template-columns:1.3fr .7fr;gap:25px;align-items:center}.hero h1{font-size:clamp(32px,5vw,52px);line-height:1.05;letter-spacing:-1.7px;margin:8px 0 12px}.hero p{color:#d5e2f7;max-width:570px}.hero-card{background:#1c3b6b;border:1px solid #36527b;border-radius:18px;padding:22px}.hero-card strong{font-size:18px}.hero-card p{font-size:13px;margin:5px 0 14px}.btn{border:0;border-radius:10px;padding:11px 16px;font-weight:700;cursor:pointer;background:var(--blue);color:#fff}.btn.secondary{background:#eaf1ff;color:#1858bd}.btn.ghost{background:transparent;border:1px solid #56719a;color:#fff}.btn:disabled{opacity:.5;cursor:not-allowed}.tabs{display:flex;gap:7px;flex-wrap:wrap;padding:20px 0}.tab{border:1px solid var(--line);background:#fff;border-radius:999px;padding:9px 15px;cursor:pointer;font-weight:650;color:#526078}.tab.active{background:var(--navy);border-color:var(--navy);color:#fff}.layout{display:grid;grid-template-columns:1fr 300px;gap:20px;padding-bottom:45px}.panel,.job,.side{background:#fff;border:1px solid var(--line);border-radius:16px}.panel{padding:22px}.side{padding:18px;height:max-content}.heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px}.heading h2{margin:0;font-size:23px}.muted{color:var(--muted)}.filters{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0 18px}input,select,textarea{width:100%;border:1px solid #d9e0eb;border-radius:10px;padding:12px;font:inherit;background:#fff;color:var(--ink)}input:focus,select:focus,textarea:focus{outline:2px solid #c5d9ff;border-color:var(--blue)}.filters input{max-width:260px}.filters select{max-width:190px}.jobs{display:grid;gap:12px}.job{padding:17px}.jobtop{display:flex;justify-content:space-between;gap:12px}.job h3{margin:0 0 4px;font-size:17px}.price{font-weight:850;color:var(--green);font-size:19px;white-space:nowrap}.meta{font-size:13px;color:var(--muted)}.tag{display:inline-block;background:#eef4ff;color:#235cb6;border-radius:99px;padding:4px 9px;font-size:12px;font-weight:700;margin:9px 5px 0 0}.job p{margin:10px 0;color:#47546a}.jobactions{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:10px}.formgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:grid;gap:6px}.field.full{grid-column:1/-1}label{font-weight:700;font-size:13px}.formactions{display:flex;gap:10px;margin-top:18px}.hidden{display:none!important}.notice{padding:12px 14px;background:#eaf8f1;color:#116344;border-radius:10px;margin:12px 0}.empty{padding:30px;text-align:center;color:var(--muted);border:1px dashed #cbd4e2;border-radius:12px}.side h3{margin:0 0 10px}.side li{margin:9px 0;color:#536078;font-size:14px}.footer{padding:22px 0;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}.modal{position:fixed;inset:0;background:#07152c99;display:grid;place-items:center;padding:18px;z-index:5}.modalbox{background:#fff;border-radius:16px;padding:22px;max-width:480px;width:100%;max-height:90vh;overflow:auto}.modalbox h2{margin-top:0}.close{float:right;border:0;background:#eef2f7;border-radius:8px;padding:6px 10px;cursor:pointer}.demo{font-size:11px;background:#e6efff;color:#1c58ad;border-radius:99px;padding:5px 9px;font-weight:800}@media(max-width:760px){.hero{grid-template-columns:1fr;padding:25px 0}.layout{grid-template-columns:1fr}.side{order:2}.formgrid{grid-template-columns:1fr}.field.full{grid-column:auto}.nav{height:62px}.hero-card{display:none}}
-</style>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<style>
+:root {
+  --navy:#102a56;
+  --blue:#2879ff;
+  --ink:#17243a;
+  --muted:#68758a;
+  --line:#e5eaf2;
+  --bg:#f4f7fb;
+  --green:#11845b;
+}
+* { box-sizing:border-box; }
+body {
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+}
+.shell { max-width:1120px;margin:auto;padding:0 20px; }
+header { background:var(--navy);color:white; }
+.nav {
+  min-height:70px;display:flex;align-items:center;
+  justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.brand { font-size:24px;font-weight:850; }
+.mark {
+  display:inline-grid;place-items:center;
+  background:var(--blue);border-radius:10px;
+  width:38px;height:38px;margin-right:8px;
+}
+.hero {
+  padding:30px 0 38px;
+  display:grid;grid-template-columns:1.3fr .7fr;gap:25px;
+}
+.hero h1 { font-size:clamp(32px,5vw,52px);line-height:1.05; }
+.hero p { color:#d5e2f7; }
+.hero-card {
+  background:#1c3b6b;border:1px solid #36527b;
+  border-radius:18px;padding:22px;
+}
+.btn {
+  border:0;border-radius:10px;padding:11px 16px;
+  font-weight:700;cursor:pointer;
+  background:var(--blue);color:white;margin:3px;
+}
+.btn.secondary { background:#eaf1ff;color:#1858bd; }
+.btn.dark { background:var(--navy); }
+.btn:disabled { opacity:.5; }
+.panel,.job,.side {
+  background:white;border:1px solid var(--line);
+  border-radius:16px;
+}
+.panel { padding:22px;margin-bottom:18px; }
+.tabs { display:flex;gap:7px;flex-wrap:wrap;padding:20px 0; }
+.tab {
+  border:1px solid var(--line);background:white;
+  border-radius:999px;padding:9px 15px;cursor:pointer;
+}
+.tab.active { background:var(--navy);color:white; }
+.layout {
+  display:grid;grid-template-columns:1fr 300px;
+  gap:20px;padding-bottom:40px;
+}
+.side { padding:18px;height:max-content; }
+.heading {
+  display:flex;justify-content:space-between;
+  align-items:center;gap:10px;flex-wrap:wrap;
+}
+.muted { color:var(--muted); }
+input,select,textarea {
+  width:100%;border:1px solid #d9e0eb;
+  border-radius:10px;padding:12px;font:inherit;
+  margin:4px 0 12px;background:white;
+}
+label { font-weight:700;font-size:13px; }
+.formgrid {
+  display:grid;grid-template-columns:1fr 1fr;gap:12px;
+}
+.field { display:grid; }
+.full { grid-column:1/-1; }
+.jobs { display:grid;gap:12px; }
+.job { padding:17px; }
+.jobtop {
+  display:flex;justify-content:space-between;gap:12px;
+}
+.job h3 { margin:0; }
+.price { color:var(--green);font-size:19px;font-weight:850; }
+.meta { color:var(--muted);font-size:13px; }
+.tag {
+  display:inline-block;background:#eef4ff;color:#235cb6;
+  border-radius:99px;padding:4px 9px;font-size:12px;
+  font-weight:700;margin:8px 4px 0 0;
+}
+.jobactions {
+  display:flex;justify-content:space-between;
+  align-items:center;gap:8px;flex-wrap:wrap;
+}
+.notice {
+  padding:12px;background:#eaf8f1;color:#116344;
+  border-radius:10px;margin:12px 0;
+}
+.error {
+  padding:12px;background:#fff0f0;color:#a32323;
+  border-radius:10px;margin:12px 0;
+}
+.hidden { display:none!important; }
+.empty {
+  padding:25px;text-align:center;color:var(--muted);
+  border:1px dashed #cbd4e2;border-radius:12px;
+}
+.modal {
+  position:fixed;inset:0;background:#07152c99;
+  display:grid;place-items:center;padding:18px;z-index:5;
+}
+.modalbox {
+  background:white;border-radius:16px;padding:22px;
+  max-width:480px;width:100%;max-height:90vh;overflow:auto;
+}
+.close { float:right;border:0;padding:7px;cursor:pointer; }
+.footer { padding:22px 0;color:var(--muted);font-size:12px; }
+@media(max-width:760px) {
+  .hero,.layout,.formgrid { grid-template-columns:1fr; }
+  .hero-card { display:none; }
+  .full { grid-column:auto; }
+}
+</style>
 </head>
+
 <body>
-<header class="top"><div class="shell"><div class="nav"><div class="brand"><div class="brand"><span class="mark">✦</span>TaskMate</div><small>AUSTRALIAN LOCAL JOB MARKETPLACE</small></div><div class="hero"><div><span class="demo">EARLY DEMO · VERSION 1.0</span><h1>Your job.<br>Your choice.</h1><p>Find local help, post everyday jobs and connect with people ready to get things done.</p><button class="btn" onclick="showTab('post')">＋ Post a job</button> <button class="btn ghost" onclick="showTab('browse')">Find work</button></div><div class="hero-card"><strong>Local jobs. Real people.</strong><p>Start with Ipswich and Brisbane. Grow across Australia.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><span class="tag">Handyman</span><span class="tag">Cleaning</span><span class="tag">Gardening</span><span class="tag">Delivery</span></div></div></div></div></header>
-<main class="shell">
-<div class="panel" style="margin-top:20px">
-<h2>Join TaskMate</h2>
-<p>Create an account as a customer or worker.</p>
-<button class="btn" onclick="showAuth('customer')">Customer Sign Up</button>
-<button class="btn secondary" onclick="showAuth('worker')">Worker Sign Up</button>
-<button class="btn secondary" onclick="showAuth('login')">Login</button>
+
+<header>
+<div class="shell">
+  <div class="nav">
+    <div class="brand"><span class="mark">✦</span>TaskMate</div>
+    <div id="accountArea">
+      <button class="btn" onclick="showAuth('customer')">Customer Sign Up</button>
+      <button class="btn secondary" onclick="showAuth('worker')">Worker Sign Up</button>
+      <button class="btn secondary" onclick="showAuth('login')">Login</button>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div>
+      <span class="tag">AUSTRALIAN LOCAL JOB MARKETPLACE</span>
+      <h1>Your job.<br>Your choice.</h1>
+      <p>Find local help, post everyday jobs and connect with people ready to get things done.</p>
+      <button class="btn" onclick="showTab('post')">＋ Post a job</button>
+      <button class="btn secondary" onclick="showTab('browse')">Find work</button>
+    </div>
+    <div class="hero-card">
+      <h3>Local jobs. Real people.</h3>
+      <p>Starting with Ipswich and Brisbane. Growing across Australia.</p>
+      <span class="tag">Handyman</span>
+      <span class="tag">Cleaning</span>
+      <span class="tag">Gardening</span>
+      <span class="tag">Delivery</span>
+    </div>
+  </div>
 </div>
-<nav class="tabs"><button class="tab active" data-tab="browse" onclick="showTab('browse')">Browse jobs</button><button class="tab" data-tab="post" onclick="showTab('post')">Post a job</button><button class="tab" data-tab="myjobs" onclick="showTab('myjobs')">My demo jobs</button></nav>
-<section id="browse" class="layout"><div class="panel"><div class="heading"><div><h2>Jobs near you</h2><div class="muted">Explore opportunities and submit a demo offer.</div></div><span class="demo">SAMPLE DATA</span></div><div class="filters"><input id="search" placeholder="Search jobs or skills…" oninput="renderJobs()"><select id="category" onchange="renderJobs()"><option value="">All categories</option><option>Handyman</option><option>Cleaning</option><option>Gardening</option><option>Painting</option><option>Delivery</option><option>Floor sanding</option><option>Moving</option><option>Other</option></select><select id="area" onchange="renderJobs()"><option value="">All areas</option><option>Ipswich</option><option>Brisbane</option><option>Springfield</option><option>Logan</option></select></div><div id="jobs" class="jobs"></div></div><aside class="side"><h3>How TaskMate works</h3><ol><li>Customers post a job and budget.</li><li>Workers send quotes and availability.</li><li>Customer chooses a worker.</li><li>Job is completed and reviewed.</li></ol><hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><h3>Build note</h3><p class="muted" style="font-size:13px">This first version runs in your browser. It does not yet publish jobs to other users or process payments.</p></aside></section>
-<section id="post" class="panel hidden"><div class="heading"><div><h2>Post a job</h2><div class="muted">Describe the work so local workers can quote.</div></div><span class="demo">LOCAL DEMO</span></div><div id="postnotice"></div><form id="jobform"><div class="formgrid"><div class="field full"><label for="title">Job title *</label><input id="title" required maxlength="90" placeholder="e.g. Repair a damaged fence"></div><div class="field"><label for="cat">Category *</label><select id="cat" required><option value="">Choose category</option><option>Handyman</option><option>Cleaning</option><option>Gardening</option><option>Painting</option><option>Delivery</option><option>Floor sanding</option><option>Moving</option><option>Other</option></select></div><div class="field"><label for="budget">Budget (AUD) *</label><input id="budget" type="number" min="1" max="100000" required placeholder="150"></div><div class="field"><label for="location">Suburb / area *</label><input id="location" required placeholder="Ipswich, QLD"></div><div class="field"><label for="date">When is it needed?</label><input id="date" type="date"></div><div class="field full"><label for="description">Job description *</label><textarea id="description" rows="4" required maxlength="1500" placeholder="Explain what needs doing, access details and materials…"></textarea></div></div><div class="formactions"><button class="btn" type="submit">Publish demo job</button><button class="btn secondary" type="reset">Clear</button></div></form></section>
-<section id="myjobs" class="panel hidden"><div class="heading"><div><h2>My demo jobs</h2><div class="muted">Jobs saved in this browser only.</div></div><button class="btn secondary" onclick="clearMyJobs()">Clear demo jobs</button></div><div id="mine" class="jobs"></div></section>
-</main><footer class="shell footer">TaskMate concept build · Sample listings are illustrative · No real bookings, accounts, messages or payments are active.</footer>
-<div id="modal" class="modal hidden" onclick="if(event.target===this)closeModal()"><div class="modalbox"><button class="close" onclick="closeModal()">✕</button><div id="modalcontent"></div></div></div>
+</header>
+
+<main class="shell">
+
+<div id="welcome" class="panel hidden">
+  <h2 id="welcomeTitle">Welcome to TaskMate</h2>
+  <p id="welcomeInfo" class="muted"></p>
+  <button class="btn secondary" onclick="logout()">Logout</button>
+</div>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="browse" onclick="showTab('browse')">Browse jobs</button>
+  <button class="tab" data-tab="post" onclick="showTab('post')">Post a job</button>
+  <button class="tab" data-tab="myjobs" onclick="showTab('myjobs')">My demo jobs</button>
+</nav>
+
+<section id="browse" class="layout">
+  <div class="panel">
+    <div class="heading">
+      <div>
+        <h2>Jobs near you</h2>
+        <p class="muted">Explore local job opportunities.</p>
+      </div>
+      <span class="tag">SAMPLE DATA</span>
+    </div>
+
+    <div class="formgrid">
+      <div class="field">
+        <label>Search jobs</label>
+        <input id="search" placeholder="Search jobs or skills..." oninput="renderJobs()">
+      </div>
+      <div class="field">
+        <label>Area</label>
+        <select id="area" onchange="renderJobs()">
+          <option value="">All areas</option>
+          <option>Ipswich</option>
+          <option>Brisbane</option>
+          <option>Springfield</option>
+          <option>Logan</option>
+        </select>
+      </div>
+    </div>
+    <div id="jobs" class="jobs"></div>
+  </div>
+
+  <aside class="side">
+    <h3>How TaskMate works</h3>
+    <ol>
+      <li>Customers post a job.</li>
+      <li>Workers send quotes.</li>
+      <li>Customers choose a worker.</li>
+      <li>Work is completed and reviewed.</li>
+    </ol>
+    <p class="muted">Job listings and quotes are currently demo-only.</p>
+  </aside>
+</section>
+
+<section id="post" class="panel hidden">
+  <h2>Post a job</h2>
+  <p class="muted">Describe the work so local workers can quote.</p>
+  <div id="postnotice"></div>
+
+  <form id="jobform">
+    <div class="formgrid">
+      <div class="field full">
+        <label>Job title *</label>
+        <input id="title" required placeholder="Repair a damaged fence">
+      </div>
+      <div class="field">
+        <label>Category *</label>
+        <select id="cat" required>
+          <option value="">Choose category</option>
+          <option>Handyman</option>
+          <option>Cleaning</option>
+          <option>Gardening</option>
+          <option>Painting</option>
+          <option>Delivery</option>
+          <option>Floor sanding</option>
+          <option>Moving</option>
+          <option>Other</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Budget (AUD) *</label>
+        <input id="budget" type="number" min="1" required placeholder="150">
+      </div>
+      <div class="field">
+        <label>Suburb / area *</label>
+        <input id="location" required placeholder="Ipswich, QLD">
+      </div>
+      <div class="field">
+        <label>When needed?</label>
+        <input id="date" type="date">
+      </div>
+      <div class="field full">
+        <label>Description *</label>
+        <textarea id="description" rows="4" required placeholder="Explain the work..."></textarea>
+      </div>
+    </div>
+    <button class="btn" type="submit">Publish demo job</button>
+  </form>
+</section>
+
+<section id="myjobs" class="panel hidden">
+  <h2>My demo jobs</h2>
+  <div id="mine" class="jobs"></div>
+</section>
+
+</main>
+
+<footer class="shell footer">
+  TaskMate concept build · Sample listings are illustrative.
+  Accounts use Supabase. Jobs and quotes are not yet shared between users.
+</footer>
+
+<div id="modal" class="modal hidden" onclick="if(event.target===this)closeModal()">
+  <div class="modalbox">
+    <button class="close" onclick="closeModal()">✕ Close</button>
+    <div id="modalcontent"></div>
+  </div>
+</div>
+
 <script>
-const seed=[{id:'s1',title:'Lawn mowing and garden tidy',category:'Gardening',location:'Ipswich, QLD',budget:100,date:'Today',description:'Mow front and back lawns, trim edges and tidy green waste.',offers:2,seed:true},{id:'s2',title:'Repair damaged plaster wall',category:'Handyman',location:'Springfield, QLD',budget:250,date:'Tomorrow',description:'Patch and prepare a small damaged section of plaster wall.',offers:1,seed:true},{id:'s3',title:'End-of-lease house cleaning',category:'Cleaning',location:'Brisbane, QLD',budget:350,date:'This week',description:'Three-bedroom property requiring a thorough end-of-lease clean.',offers:4,seed:true},{id:'s4',title:'Furniture pickup and delivery',category:'Delivery',location:'Redbank Plains, QLD',budget:80,date:'Today',description:'Collect a small cabinet and deliver to a nearby address.',offers:0,seed:true}];
-const getMine=()=>JSON.parse(localStorage.getItem('taskmate_jobs')||'[]');const saveMine=x=>localStorage.setItem('taskmate_jobs',JSON.stringify(x));const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const allJobs=()=>[...getMine(),...seed];
-function card(j){return `<article class="job"><div class="jobtop"><div><h3>${esc(j.title)}</h3><div class="meta">📍 ${esc(j.location)} · ${esc(j.date||'Flexible')}</div></div><div class="price">$${Number(j.budget).toLocaleString('en-AU')}</div></div><span class="tag">${esc(j.category)}</span><p>${esc(j.description)}</p><div class="jobactions"><span class="meta">${j.offers||0} demo offers · ${j.seed?'Sample listing':'Your browser listing'}</span><button class="btn secondary" onclick="offer('${esc(j.id)}')">View / quote</button></div></article>`}
-function renderJobs(){let q=(document.getElementById('search')?.value||'').toLowerCase(),c=document.getElementById('category')?.value||'',a=document.getElementById('area')?.value||'';let arr=allJobs().filter(j=>(!c||j.category===c)&&(!a||j.location.toLowerCase().includes(a.toLowerCase()))&&(!q||(j.title+' '+j.description+' '+j.category+' '+j.location).toLowerCase().includes(q)));document.getElementById('jobs').innerHTML=arr.length?arr.map(card).join(''):'<div class="empty">No matching jobs. Try another search or category.</div>';}
-function renderMine(){let a=getMine();document.getElementById('mine').innerHTML=a.length?a.map(card).join(''):'<div class="empty">You have not posted any demo jobs yet.</div>'}
-function showTab(t){document.querySelectorAll('main>section').forEach(x=>x.classList.add('hidden'));document.getElementById(t).classList.remove('hidden');document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));if(t==='browse')renderJobs();if(t==='myjobs')renderMine();window.scrollTo({top:0,behavior:'smooth'})}
-document.getElementById('jobform').addEventListener('submit',e=>{e.preventDefault();let j={id:'u'+Date.now(),title:document.getElementById('title').value.trim(),category:document.getElementById('cat').value,location:document.getElementById('location').value.trim(),budget:Number(document.getElementById('budget').value),date:document.getElementById('date').value||'Flexible',description:document.getElementById('description').value.trim(),offers:0,seed:false};let a=getMine();a.unshift(j);saveMine(a);document.getElementById('postnotice').innerHTML='<div class="notice">Your demo job has been saved in this browser. It is not visible to other people yet.</div>';e.target.reset();renderJobs();});
-function offer(id){let j=allJobs().find(x=>x.id===id);if(!j)return;document.getElementById('modalcontent').innerHTML=`<h2>${esc(j.title)}</h2><p class="muted">${esc(j.location)} · ${esc(j.category)}</p><p>${esc(j.description)}</p><h3>Budget: $${Number(j.budget).toLocaleString('en-AU')}</h3><label for="offerprice">Your quote (AUD)</label><input id="offerprice" type="number" min="1" placeholder="Enter your quote"><label for="offertext" style="display:block;margin-top:12px">Message to customer</label><textarea id="offertext" rows="3" placeholder="Introduce yourself and explain how you can help…"></textarea><div class="notice" style="margin-top:14px">Demo only: quote submission is not sent to a customer.</div><button class="btn" onclick="alert('Demo quote recorded on screen only. Real worker accounts and quote storage are part of the next development stage.');closeModal()">Submit demo quote</button>`;document.getElementById('modal').classList.remove('hidden')}
-function closeModal(){document.getElementById('modal').classList.add('hidden')}function clearMyJobs(){if(confirm('Delete demo jobs saved in this browser?')){saveMine([]);renderMine();renderJobs()}}renderJobs();
-</script></body></html>
+// SUPABASE CONNECTION
+const SUPABASE_URL = 'https://ytlycbkgzlckbsxqkkus.supabase.co';
+const SUPABASE_ANON_KEY = 'PASTE_YOUR_SUPABASE_ANON_PUBLIC_KEY_HERE';
+
+let authClient = null;
+let currentUser = null;
+let currentRole = null;
+
+if (window.supabase && SUPABASE_ANON_KEY !== 'PASTE_YOUR_SUPABASE_ANON_PUBLIC_KEY_HERE') {
+  authClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+}
+
+// SAMPLE JOBS
+const seed = [
+ {id:'s1',title:'Lawn mowing and garden tidy',category:'Gardening',location:'Ipswich, QLD',budget:100,date:'Today',description:'Mow lawns, trim edges and tidy green waste.'},
+ {id:'s2',title:'Repair damaged plaster wall',category:'Handyman',location:'Springfield, QLD',budget:250,date:'Tomorrow',description:'Patch and prepare a small damaged section of plaster.'},
+ {id:'s3',title:'End-of-lease house cleaning',category:'Cleaning',location:'Brisbane, QLD',budget:350,date:'This week',description:'Three-bedroom property requiring a thorough clean.'},
+ {id:'s4',title:'Furniture pickup and delivery',category:'Delivery',location:'Redbank Plains, QLD',budget:80,date:'Today',description:'Collect a small cabinet and deliver nearby.'}
+];
+
+const getMine = () => JSON.parse(localStorage.getItem('taskmate_jobs') || '[]');
+const saveMine = jobs => localStorage.setItem('taskmate_jobs', JSON.stringify(jobs));
+const allJobs = () => [...getMine(), ...seed];
+
+function esc(value) {
+ return String(value).replace(/[&<>"']/g, c => ({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+ }[c]));
+}
+
+// REGISTRATION AND LOGIN
+function showAuth(role) {
+ if (!authClient) {
+  alert('Please add your Supabase anon/public key to the code first.');
+  return;
+ }
+
+ const login = role === 'login';
+
+ document.getElementById('modalcontent').innerHTML = `
+  <h2>${login ? 'Login to TaskMate' : 'Create your account'}</h2>
+  ${login ? '' : `
+   <label>Full name</label>
+   <input id="authName" placeholder="Your full name">
+   <label>Account type</label>
+   <input value="${role === 'customer' ? 'Customer' : 'Worker'}" disabled>
+  `}
+  <label>Email address</label>
+  <input id="authEmail" type="email" placeholder="Your email address">
+  <label>Password</label>
+  <input id="authPassword" type="password" minlength="6" placeholder="At least 6 characters">
+  <div id="authMessage"></div>
+  <button class="btn" id="authSubmit" onclick="submitAuth('${role}')">
+   ${login ? 'Login' : 'Create account'}
+  </button>
+ `;
+ document.getElementById('modal').classList.remove('hidden');
+}
+
+async function submitAuth(role) {
+ const email = document.getElementById('authEmail').value.trim();
+ const password = document.getElementById('authPassword').value;
+ const message = document.getElementById('authMessage');
+ const button = document.getElementById('authSubmit');
+
+ if (!email || password.length < 6) {
+  message.innerHTML = '<div class="error">Enter a valid email and a password of at least 6 characters.</div>';
+  return;
+ }
+
+ button.disabled = true;
+ message.textContent = 'Please wait...';
+
+ try {
+  let result;
+
+  if (role === 'login') {
+   result = await authClient.auth.signInWithPassword({email,password});
+  } else {
+   const name = document.getElementById('authName').value.trim();
+   if (!name) {
+    message.innerHTML = '<div class="error">Please enter your name.</div>';
+    button.disabled = false;
+    return;
+   }
+
+   result = await authClient.auth.signUp({
+    email,
+    password,
+    options: {
+     data: {
+      full_name: name,
+      role: role
+     }
+    }
+   });
+  }
+
+  if (result.error) throw result.error;
+
+  if (role === 'login') {
+   currentUser = result.data.user;
+   currentRole = currentUser.user_metadata?.role || 'customer';
+   closeModal();
+   updateAccount();
+   alert('Welcome back to TaskMate!');
+  } else {
+   message.innerHTML = '<div class="notice">Registration submitted. Check your email if confirmation is required before logging in.</div>';
+   button.disabled = false;
+  }
+
+ } catch (error) {
+  message.innerHTML = '<div class="error">' + esc(error.message) + '</div>';
+  button.disabled = false;
+ }
+}
+
+async function logout() {
+ if (!authClient) return;
+ const {error} = await authClient.auth.signOut();
+ if (error) {
+  alert(error.message);
+  return;
+ }
+ currentUser = null;
+ currentRole = null;
+ updateAccount();
+ alert('You have logged out.');
+}
+
+function updateAccount() {
+ const area = document.getElementById('accountArea');
+ const welcome = document.getElementById('welcome');
+
+ if (currentUser) {
+  area.innerHTML = '<span>Logged in</span><button class="btn secondary" onclick="logout()">Logout</button>';
+  welcome.classList.remove('hidden');
+  document.getElementById('welcomeTitle').textContent =
+   'Welcome, ' + (currentUser.user_metadata?.full_name || currentUser.email);
+  document.getElementById('welcomeInfo').textContent =
+   'Account type: ' + currentRole + ' · ' + currentUser.email;
+ } else {
+  area.innerHTML = `
+   <button class="btn" onclick="showAuth('customer')">Customer Sign Up</button>
+   <button class="btn secondary" onclick="showAuth('worker')">Worker Sign Up</button>
+   <button class="btn secondary" onclick="showAuth('login')">Login</button>`;
+  welcome.classList.add('hidden');
+ }
+}
+
+async function checkSession() {
+ if (!authClient) return;
+ const {data} = await authClient.auth.getSession();
+ if (data.session) {
+  currentUser = data.session.user;
+  currentRole = currentUser.user_metadata?.role || 'customer';
+  updateAccount();
+ }
+}
+
+// JOB DISPLAY
+function card(job) {
+ return `<article class="job">
+  <div class="jobtop">
+   <div><h3>${esc(job.title)}</h3>
+   <div class="meta">📍 ${esc(job.location)} · ${esc(job.date || 'Flexible')}</div></div>
+   <div class="price">$${Number(job.budget).toLocaleString('en-AU')}</div>
+  </div>
+  <span class="tag">${esc(job.category)}</span>
+  <p>${esc(job.description)}</p>
+  <div class="jobactions">
+   <span class="meta">${job.seed ? 'Sample listing' : 'Your browser listing'}</span>
+   <button class="btn secondary" onclick="offer('${esc(job.id)}')">View / quote</button>
+  </div>
+ </article>`;
+}
+
+function renderJobs() {
+ const query = (document.getElementById('search')?.value || '').toLowerCase();
+ const area = document.getElementById('area')?.value || '';
+
+ const jobs = allJobs().filter(job =>
+  (!area || job.location.toLowerCase().includes(area.toLowerCase())) &&
+  (!query || (job.title + ' ' + job.description + ' ' + job.category + ' ' + job.location).toLowerCase().includes(query))
+ );
+
+ document.getElementById('jobs').innerHTML =
+  jobs.length ? jobs.map(card).join('') :
+  '<div class="empty">No matching jobs found.</div>';
+}
+
+function renderMine() {
+ const jobs = getMine();
+ document.getElementById('mine').innerHTML =
+  jobs.length ? jobs.map(card).join('') :
+  '<div class="empty">You have not posted any demo jobs yet.</div>';
+}
+
+function showTab(tab) {
+ document.querySelectorAll('main>section').forEach(section => section.classList.add('hidden'));
+ document.getElementById(tab).classList.remove('hidden');
+ document.querySelectorAll('.tab').forEach(button =>
+  button.classList.toggle('active', button.dataset.tab === tab)
+ );
+ if (tab === 'browse') renderJobs();
+ if (tab === 'myjobs') renderMine();
+ window.scrollTo({top:0,behavior:'smooth'});
+}
+
+// POST A DEMO JOB
+document.getElementById('jobform').addEventListener('submit', event => {
+ event.preventDefault();
+
+ const job = {
+  id:'u' + Date.now(),
+  title:document.getElementById('title').value.trim(),
+  category:document.getElementById('cat').value,
+  location:document.getElementById('location').value.trim(),
+  budget:Number(document.getElementById('budget').value),
+  date:document.getElementById('date').value || 'Flexible',
+  description:document.getElementById('description').value.trim(),
+  seed:false
+ };
+
+ const jobs = getMine();
+ jobs.unshift(job);
+ saveMine(jobs);
+
+ document.getElementById('postnotice').innerHTML =
+  '<div class="notice">Demo job saved in this browser. It is not yet visible to other users.</div>';
+
+ event.target.reset();
+ renderJobs();
+});
+
+// DEMO QUOTE
+function offer(id) {
+ const job = allJobs().find(item => item.id === id);
+ if (!job) return;
+
+ document.getElementById('modalcontent').innerHTML = `
+  <h2>${esc(job.title)}</h2>
+  <p>${esc(job.location)} · ${esc(job.category)}</p>
+  <p>${esc(job.description)}</p>
+  <h3>Budget: $${Number(job.budget).toLocaleString('en-AU')}</h3>
+  <div class="notice">Demo only: quote submission is not yet sent to a customer.</div>
+  <button class="btn" onclick="closeModal()">Close</button>
+ `;
+ document.getElementById('modal').classList.remove('hidden');
+}
+
+function closeModal() {
+ document.getElementById('modal').classList.add('hidden');
+}
+
+renderJobs();
+checkSession();
+</script>
+
+</body>
+</html>
