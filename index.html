@@ -292,14 +292,24 @@ label { font-weight:700;font-size:13px; }
 <script>
 // SUPABASE CONNECTION
 const SUPABASE_URL = 'https://ytlycbkgzlckbsxqkkus.supabase.co';
-const sb_publishable_P8qsnIfryF-iuCNZv1giXw_J9b_WqJ3 = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl0bHljYmt...';
+// Publishable key: safe to use in the browser. Never put an sb_secret_ or service_role key here.
+// To change it, replace only the text between the quotes.
+const SUPABASE_ANON_KEY = 'sb_publishable_P8qsnIfryF-iuCNZv1giXw_J9b_WqJ3';
 
 let authClient = null;
 let currentUser = null;
 let currentRole = null;
 
-if (window.supabase && SUPABASE_ANON_KEY !== 'PASTE_YOUR_SUPABASE_ANON_PUBLIC_KEY_HERE') {
-  authClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// Email confirmation links return here with any problem described in the URL.
+// Read it before the Supabase client starts, because the client may clear the URL.
+const authLinkError = new URLSearchParams(window.location.hash.slice(1)).get('error_description');
+
+if (window.supabase) {
+  try {
+    authClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  } catch (error) {
+    console.error('Supabase could not start:', error);
+  }
 }
 
 // SAMPLE JOBS
@@ -321,9 +331,42 @@ function esc(value) {
 }
 
 // REGISTRATION AND LOGIN
+const AUTH_ERRORS = {
+ user_already_exists:'An account with this email already exists. Please log in instead.',
+ email_exists:'An account with this email already exists. Please log in instead.',
+ invalid_credentials:'Incorrect email or password.',
+ email_not_confirmed:'Please confirm your email address first. Check your inbox for the confirmation link.',
+ email_address_invalid:'That email address was not accepted. Please check it and try again.',
+ validation_failed:'Please enter a valid email address.',
+ email_address_not_authorized:'We cannot send a confirmation email to this address yet. Please contact TaskMate support.',
+ over_email_send_rate_limit:'Too many confirmation emails have been sent. Please wait a while and try again.',
+ over_request_rate_limit:'Too many attempts. Please wait a few minutes and try again.',
+ signup_disabled:'New registrations are currently turned off.',
+ email_provider_disabled:'Email registration is currently turned off.'
+};
+
+function authErrorText(error) {
+ if (AUTH_ERRORS[error?.code]) return AUTH_ERRORS[error.code];
+ if (error?.name === 'AuthRetryableFetchError' || error instanceof TypeError) {
+  return error.status
+   ? 'The TaskMate account service had a problem and could not finish. Please try again in a few minutes.'
+   : 'We could not reach the TaskMate account service. Check your internet connection and try again.';
+ }
+ // Supabase explains some problems itself, such as which password rule failed.
+ const text = error?.message;
+ return text && text !== '{}' ? text : 'Something went wrong. Please try again.';
+}
+
+function showMessageBox(title, text) {
+ document.getElementById('modalcontent').innerHTML =
+  '<h2>' + esc(title) + '</h2><div class="error" role="alert">' + esc(text) + '</div>';
+ document.getElementById('modal').classList.remove('hidden');
+}
+
 function showAuth(role) {
  if (!authClient) {
-  alert('Please add your Supabase anon/public key to the code first.');
+  showMessageBox('Accounts are unavailable',
+   'The account service did not load. Check your internet connection, turn off any content blocker for this site, then refresh the page.');
   return;
  }
 
@@ -331,31 +374,36 @@ function showAuth(role) {
 
  document.getElementById('modalcontent').innerHTML = `
   <h2>${login ? 'Login to TaskMate' : 'Create your account'}</h2>
+  <form novalidate onsubmit="event.preventDefault();submitAuth('${role}')">
   ${login ? '' : `
-   <label>Full name</label>
-   <input id="authName" placeholder="Your full name">
-   <label>Account type</label>
-   <input value="${role === 'customer' ? 'Customer' : 'Worker'}" disabled>
+   <label for="authName">Full name</label>
+   <input id="authName" autocomplete="name" maxlength="120" placeholder="Your full name">
+   <label for="authType">Account type</label>
+   <input id="authType" value="${role === 'customer' ? 'Customer' : 'Worker'}" disabled>
   `}
-  <label>Email address</label>
-  <input id="authEmail" type="email" placeholder="Your email address">
-  <label>Password</label>
-  <input id="authPassword" type="password" minlength="6" placeholder="At least 6 characters">
-  <div id="authMessage"></div>
-  <button class="btn" id="authSubmit" onclick="submitAuth('${role}')">
+  <label for="authEmail">Email address</label>
+  <input id="authEmail" type="email" autocomplete="email" placeholder="Your email address">
+  <label for="authPassword">Password</label>
+  <input id="authPassword" type="password" autocomplete="${login ? 'current-password' : 'new-password'}" minlength="6" placeholder="At least 6 characters">
+  <div id="authMessage" aria-live="polite"></div>
+  <button class="btn" id="authSubmit" type="submit">
    ${login ? 'Login' : 'Create account'}
   </button>
+  </form>
  `;
  document.getElementById('modal').classList.remove('hidden');
 }
 
 async function submitAuth(role) {
- const email = document.getElementById('authEmail').value.trim();
+ const emailInput = document.getElementById('authEmail');
+ const email = emailInput.value.trim();
  const password = document.getElementById('authPassword').value;
  const message = document.getElementById('authMessage');
  const button = document.getElementById('authSubmit');
 
- if (!email || password.length < 6) {
+ if (button.disabled) return;
+
+ if (!email || !emailInput.validity.valid || password.length < 6) {
   message.innerHTML = '<div class="error">Enter a valid email and a password of at least 6 characters.</div>';
   return;
  }
@@ -380,6 +428,7 @@ async function submitAuth(role) {
     email,
     password,
     options: {
+     emailRedirectTo: window.location.origin + window.location.pathname,
      data: {
       full_name: name,
       role: role
@@ -396,13 +445,24 @@ async function submitAuth(role) {
    closeModal();
    updateAccount();
    alert('Welcome back to TaskMate!');
-  } else {
-   message.innerHTML = '<div class="notice">Registration submitted. Check your email if confirmation is required before logging in.</div>';
+  } else if (result.data.session) {
+   currentUser = result.data.user;
+   currentRole = currentUser.user_metadata?.role || role;
+   closeModal();
+   updateAccount();
+   alert('Your ' + role + ' account is ready. Welcome to TaskMate!');
+  } else if (result.data.user?.identities?.length === 0) {
+   // Supabase reports an already registered email this way instead of as an error.
+   message.innerHTML = '<div class="error">' + AUTH_ERRORS.user_already_exists + '</div>';
    button.disabled = false;
+  } else {
+   // The button stays disabled so the same registration is not sent twice.
+   message.innerHTML = '<div class="notice">Your ' + role + ' account has been created. We sent a confirmation link to ' +
+    esc(email) + '. Open it, then log in.</div>';
   }
 
  } catch (error) {
-  message.innerHTML = '<div class="error">' + esc(error.message) + '</div>';
+  message.innerHTML = '<div class="error">' + esc(authErrorText(error)) + '</div>';
   button.disabled = false;
  }
 }
@@ -547,6 +607,7 @@ function closeModal() {
 
 renderJobs();
 checkSession();
+if (authLinkError) showMessageBox('Email confirmation failed', authLinkError);
 </script>
 
 </body>
