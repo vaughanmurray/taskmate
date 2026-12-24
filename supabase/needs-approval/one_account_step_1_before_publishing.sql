@@ -181,14 +181,18 @@ declare
   v_name text; v_text text; w text[];
 begin
   -- The first argument is the column holding the writer's account. The others are the text columns to check.
+  -- This runs before the access rules, so it only ever looks up the name of the person who is logged in.
+  -- Otherwise someone could put another account's number here and use the answer to test guesses of that person's surname.
   v_name := case when tg_table_name = 'profiles' then r->>'display_name'
-    else (select p.display_name from public.profiles p where p.id = (r->>tg_argv[0])::uuid) end;
+    else (select p.display_name from public.profiles p where p.id = (r->>tg_argv[0])::uuid and p.id = auth.uid()) end;
   w := string_to_array(btrim(lower(regexp_replace(v_name, '[^[:alnum:]]+', ' ', 'g'))), ' ');
   for i in 1 .. tg_nargs - 1 loop
     v_text := r->>tg_argv[i];
-    if tg_table_name = 'jobs' and v_text ~*
+    if tg_table_name in ('jobs', 'reviews') and v_text ~*
       '[^\s@]+@[^\s@]+\.[a-z]{2,}|((\+|\m(00)?)61|\m0)[\s().-]*[2-478]([\s().-]*[0-9]){8}' then
-      raise exception 'Please remove phone numbers and email addresses from the job. Your phone number is shared with the worker once they accept your booking.';
+      raise exception '%', case tg_table_name
+        when 'jobs' then 'Please remove phone numbers and email addresses from the job. Your phone number is shared with the worker once they accept your booking.'
+        else 'Please remove phone numbers and email addresses. Everyone can read reviews.' end;
     end if;
     v_text := ' ' || lower(regexp_replace(v_text, '[^[:alnum:]]+', ' ', 'g')) || ' ';
     if cardinality(w) > 1 and v_name <> 'TaskMate member'
