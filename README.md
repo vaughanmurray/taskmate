@@ -13,7 +13,7 @@ An Australian local job marketplace. Customers post jobs, workers quote, and the
 | Accounts, data and photos | Supabase. Changes are in `supabase/migrations/` |
 
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/migrations/`.
-`supabase/needs-approval/` holds changes that have not been run.
+`supabase/needs-approval/` holds changes that have not been run. Each file says what it does and how to undo it.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 
@@ -45,6 +45,14 @@ One email address and password covers hiring and working. The switch at the top 
 ## Settings
 
 Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+
+## Email
+
+Confirmation and password emails are sent by Supabase, not by this website, so Netlify needs no email settings. Supabase's built-in sender only delivers to people on the Supabase team. Customers get emails only after an SMTP server is added in Supabase > Authentication > Emails > SMTP Settings. Keep the SMTP password there and never in this repository, which is public.
+
+## Daily tier review
+
+`review-tiers` runs at 2:00 am Brisbane time. Two Netlify projects build this repository, so it only runs on the project whose ID is in `MAIN_PROJECT` in `netlify/functions/review-tiers.mts`. Change that ID if TaskMate moves to another Netlify project. Running the review twice does no harm.
 
 ## Test and live payments
 
