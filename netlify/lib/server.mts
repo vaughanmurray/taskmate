@@ -58,7 +58,7 @@ export async function requireUser(req: Request, db: SupabaseClient): Promise<{ u
 
 export async function requireWorker(req: Request, db: SupabaseClient) {
   const found = await requireUser(req, db)
-  if (!['worker', 'both'].includes(found.profile.role)) throw new HttpError(403, 'This is for worker accounts only.')
+  if (!['worker', 'both'].includes(found.profile.role)) throw new HttpError(403, 'Activate worker access on your account first.')
   return found
 }
 
