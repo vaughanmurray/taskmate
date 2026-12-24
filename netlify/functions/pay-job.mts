@@ -48,6 +48,7 @@ export default endpoint(async (req) => {
       metadata,
       payment_intent_data: {
         metadata,
+        capture_method: 'automatic', // Stripe's fee is then known when the payment is recorded. The default works it out later.
         // Stripe keeps TaskMate's commission (plus any GST on it) and sends the rest to the worker.
         application_fee_amount: payment.commission_cents + payment.gst_cents,
         transfer_data: { destination: account.id },
