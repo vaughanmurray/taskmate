@@ -52,8 +52,8 @@ export default endpoint(async (req) => {
         application_fee_amount: payment.commission_cents + payment.gst_cents,
         transfer_data: { destination: account.id },
       },
-      success_url: `${origin}/?payment=success#bookings`,
-      cancel_url: `${origin}/?payment=cancelled#bookings`,
+      success_url: `${origin}/?payment=success#bookings/customer`,
+      cancel_url: `${origin}/?payment=cancelled#bookings/customer`,
     },
     { idempotencyKey: `taskmate-job-${payment.id}-${payment.stripe_checkout_session_id ?? 'first'}` },
   )

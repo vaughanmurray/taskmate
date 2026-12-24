@@ -17,7 +17,7 @@
 <header>
 <div class="shell">
   <div class="nav">
-    <a class="brand" href="#browse"><span class="mark">✦</span>TaskMate</a>
+    <a class="brand" id="home" href="#browse"><span class="mark">✦</span>TaskMate</a>
     <div id="accountArea"></div>
   </div>
 
@@ -42,6 +42,7 @@
 </header>
 
 <main class="shell">
+  <nav class="switch hidden" id="switch" aria-label="Choose a dashboard"></nav>
   <nav class="tabs" id="tabs" aria-label="Main"></nav>
   <div id="banner" role="status"></div>
   <div id="view" class="single" tabindex="-1"></div>
