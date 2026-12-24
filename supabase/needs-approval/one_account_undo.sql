@@ -3,8 +3,11 @@
 -- What it does: removes the rules and functions those two files added, and puts back the four original functions.
 -- What it does not do: it changes and deletes no accounts, jobs, bookings, reviews, payments or memberships.
 -- After running it, full names are visible to other members again.
+-- When not to run it: if worker_card, list_workers, worker_profile or my_bookings have been updated since step 1.
+--   This file puts back the versions from before step 1, so it would overwrite those later updates.
 
 begin;
+set local lock_timeout = '5s';
 
 drop policy if exists "Direct job reads are own jobs only" on public.jobs;
 drop policy if exists "Posting a job needs customer access" on public.jobs;
