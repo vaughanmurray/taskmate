@@ -1,7 +1,9 @@
 -- STEP 2 OF 2. FOR APPROVAL. This file has NOT been run, and nothing runs it automatically.
 --
--- Run this AFTER the one-account website is published and working. If it is run earlier, workers on the
---   current website cannot open other people's jobs.
+-- Run this STRAIGHT AFTER the one-account website is published and a job page opens. If it is run earlier, workers
+--   on the current website cannot open other people's jobs, because that website reads the whole row.
+-- Until it is run, logged-in members can read the customer's account number on open jobs, and workers can on jobs
+--   they quoted on. This was already so before step 1.
 -- What it does: stops members reading other people's rows in the jobs table, which hold the customer's account number.
 --   The new website uses job_details instead, which leaves that number out.
 -- What it does not do: it changes no records and removes no existing permission or access rule.

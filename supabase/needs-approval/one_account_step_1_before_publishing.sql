@@ -1,6 +1,8 @@
 -- STEP 1 OF 2. FOR APPROVAL. This file has NOT been run, and nothing runs it automatically.
 --
 -- Run this BEFORE publishing the one-account website. The current website keeps working with it.
+--   Never publish first: without this file, the older profile function shows full names, not "Vaughan M.".
+-- Order, in one sitting: this file, publish, step 2 straight away.
 -- What it does: adds the privacy rules for accounts that can both hire and work.
 -- What it does not do: it changes, deletes and moves no accounts, jobs, bookings, reviews, payments or memberships,
 --   and it removes no existing permission or access rule. Full names stay stored for administrators and payments.

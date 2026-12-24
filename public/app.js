@@ -294,6 +294,15 @@ function tierCards(tiers, currentRank) {
 const JOB_LABEL = {open:'Open for quotes',assigned:'Worker chosen',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled',disputed:'Problem reported'};
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const myJobs = () => ok(db.from('jobs').select('*, quotes(status)').eq('customer_id', user.id).order('created_at', {ascending:false}));
+/**
+ * True once step 1 of the privacy migration is on this database. Before that, an account with both kinds of access
+ * would have its full name shown by the older profile function, so nobody is given both until this is true.
+ * Any unclear answer counts as "not yet". Remove this, and the two checks that use it, once step 1 has been run.
+ */
+async function privacyReady() {
+ const {error} = await db.rpc('job_details', {p_job:'00000000-0000-0000-0000-000000000000'});
+ return !error || error.code === '42501'; // 42501: it exists, and visitors who are not logged in may not use it.
+}
 /** The job page never receives the customer's identity. */
 async function jobDetails(id) {
  const found = await db.rpc('job_details', {p_job:id});
@@ -599,6 +608,7 @@ const actions = {
  // Turns on the second side of the signed-in account. It updates that one profile and never makes a new account.
  async activate(d) {
   if (!profile) throw new Error('Your profile did not load. Refresh the page and try again.');
+  if (!await privacyReady()) throw new Error('Using both dashboards on one account is not available yet. Please try again later.');
   await saveProfile({role:'both'});
   setMode(d.side); await draw();
   say(`Your ${DASHBOARDS[d.side].name} is active. Use the switch at the top to move between dashboards.`);
@@ -653,8 +663,9 @@ const forms = {
  },
  async register(f, form) {
   if (!f.name.trim()) throw new Error('Please enter your name.');
+  const role = await privacyReady() ? 'both' : f.start;
   const {data, error} = await db.auth.signUp({email:f.email.trim(), password:f.password, options:{
-   emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role:'both', start:f.start, terms_version:TERMS_VERSION}
+   emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role, start:f.start, terms_version:TERMS_VERSION}
   }});
   if (error) throw authError(error);
   // Supabase reports an already registered email this way instead of as an error.
