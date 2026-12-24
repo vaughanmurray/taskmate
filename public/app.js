@@ -298,7 +298,7 @@ const myJobs = () => ok(db.from('jobs').select('*, quotes(status)').eq('customer
 async function jobDetails(id) {
  const found = await db.rpc('job_details', {p_job:id});
  if (found.error?.code !== 'PGRST202') return ok(found);
- // The privacy migration has not been run on this database yet. Remove these lines once it has.
+ // Step 1 of the privacy migration has not been run on this database yet. Remove these lines once it has.
  const job = await ok(db.from('jobs').select('*').eq('id', id).maybeSingle());
  return job && {...job, mine:job.customer_id === user.id};
 }
@@ -432,7 +432,7 @@ const pages = {
   view.innerHTML = `<div class="panel"><h2>My quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
    <div class="jobtop"><div><h3>${esc(q.job_title)}</h3><div class="meta">📍 ${esc(q.suburb)} · Sent ${day(q.created_at)}</div></div><div class="price">${money(q.amount_cents)}</div></div>
    <span class="tag ${LABEL[q.status][1]}">${LABEL[q.status][0]}</span><p>${esc(q.message)}</p>
-   <a class="btn small secondary" href="${q.status === 'accepted' ? '#bookings/worker' : '#job/' + esc(q.job_id)}">${q.status === 'accepted' ? 'View booking' : 'View job'}</a></article>`).join('')
+   ${['declined','withdrawn'].includes(q.status) && q.job_status !== 'open' ? '' : `<a class="btn small secondary" href="${q.status === 'accepted' ? '#bookings/worker' : '#job/' + esc(q.job_id)}">${q.status === 'accepted' ? 'View booking' : 'View job'}</a>`}</article>`).join('')
    : empty('You have not sent any quotes yet.', '<a class="btn" href="#browse">Browse jobs</a>')}</div></div>`;
  },
 
@@ -525,7 +525,7 @@ const pages = {
     ${field('phone', 'Phone (shared only with people you have a booking with)', 'type="tel" maxlength="30" autocomplete="tel"')}
     ${field('suburb', 'Suburb', 'maxlength="100"')}
     <div class="field"><label for="p-state">State</label><select id="p-state" name="state">${options(STATES, p.state)}</select></div>
-    ${worker ? `<div class="field full"><h3>Your work</h3><p class="muted">Add your services and a description to appear in Find workers. This part is public, so leave out your surname, phone number and street address.</p></div>
+    ${worker ? `<div class="field full"><h3>Your work</h3><p class="muted">Add your services and a description to appear in Find workers. This part is public, so leave out your full name, phone number and street address.</p></div>
      <div class="field full"><label for="p-headline">Headline</label><input id="p-headline" name="headline" maxlength="120" value="${esc(p.headline)}" placeholder="Reliable gardener with 10 years' experience"></div>
      <div class="field full"><label for="p-bio">About you and your work</label><textarea id="p-bio" name="bio" rows="5" maxlength="2000">${esc(p.bio)}</textarea></div>
      <div class="field"><label for="p-skills">Services, separated by commas</label><input id="p-skills" name="skills" value="${esc(p.skills.join(', '))}" placeholder="Gardening, Lawn mowing"></div>

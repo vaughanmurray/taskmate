@@ -28,6 +28,7 @@ One email address and password covers hiring and working. The switch at the top 
 - The dashboard someone is viewing is remembered in their browser. It is not a permission.
 - Other people see a first name and surname initial (`private.public_name`). `profiles.display_name` holds the full name, which only its owner, administrators and the payment functions read.
 - Workers read jobs through `job_details`, which leaves out who posted them.
+- Job posts, profiles, quotes and reviews are refused if they contain the writer's full name. Job posts are also refused if they contain a phone number or email address.
 - Administrators are listed in `admin_users`. `role` never gives administrator access.
 
 ## Rules
