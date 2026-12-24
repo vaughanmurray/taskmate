@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#102a56">
+<title>TaskMate — Local jobs. Real people.</title>
+<meta name="description" content="Post everyday jobs and find local workers in Ipswich, Brisbane and across Australia.">
+<link rel="stylesheet" href="/styles.css">
+<script src="/vendor/supabase.js" defer></script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<div id="testmode" class="testmode hidden">Payments are in test mode. No real money is taken.</div>
+
+<header>
+<div class="shell">
+  <div class="nav">
+    <a class="brand" href="#browse"><span class="mark">✦</span>TaskMate</a>
+    <div id="accountArea"></div>
+  </div>
+
+  <div class="hero" id="hero">
+    <div>
+      <span class="tag">AUSTRALIAN LOCAL JOB MARKETPLACE</span>
+      <h1>Your job.<br>Your choice.</h1>
+      <p>Find local help, post everyday jobs and connect with people ready to get things done.</p>
+      <a class="btn" href="#post">＋ Post a job</a>
+      <a class="btn secondary" href="#browse">Find work</a>
+    </div>
+    <div class="hero-card">
+      <h3>Local jobs. Real people.</h3>
+      <p>Starting with Ipswich and Brisbane. Growing across Australia.</p>
+      <span class="tag">Handyman</span>
+      <span class="tag">Cleaning</span>
+      <span class="tag">Gardening</span>
+      <span class="tag">Delivery</span>
+    </div>
+  </div>
+</div>
+</header>
+
+<main class="shell">
+  <nav class="tabs" id="tabs" aria-label="Main"></nav>
+  <div id="banner" role="status"></div>
+  <div id="view" class="single" tabindex="-1"></div>
+  <noscript><div class="error">TaskMate needs JavaScript to be turned on.</div></noscript>
+</main>
+
+<footer class="shell footer">
+  <nav class="footlinks" aria-label="Legal and support"><a href="/terms">Terms and Conditions</a><a href="/privacy">Privacy Policy</a><a href="/refunds">Refund Policy</a><a href="/contact">Contact</a></nav>
+  <p>TaskMate is operated by Vaughan Lindsay Murray, sole trader, ABN 35 645 286 158, Queensland, Australia. Registration of the business name TaskMate with ASIC is pending.</p>
+</footer>
+
+<div id="modal" class="modal hidden">
+  <div class="modalbox" role="dialog" aria-modal="true" aria-label="TaskMate">
+    <button class="close" data-action="closeModal">✕ Close</button>
+    <div id="modalcontent"></div>
+  </div>
+</div>
+
+</body>
+</html>

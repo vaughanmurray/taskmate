@@ -1,0 +1,702 @@
+import { SUPABASE_URL } from './config.js';
+import { $, api, closeModal, day, db, esc, formEnd, listen, money, ok, openModal, percent, rpc, say, today } from './lib.js';
+
+const CATEGORIES = ['Handyman','Cleaning','Gardening','Painting','Delivery','Floor sanding','Moving','Other'];
+const STATES = ['QLD','NSW','VIC','SA','WA','TAS','NT','ACT'];
+const MAX_PHOTOS = 6;
+// The date at the top of /terms. Change both together.
+const TERMS_VERSION = '2026-12-24';
+
+let user = null;
+let profile = null;
+let isAdmin = false;
+
+const isWorker = () => ['worker','both'].includes(profile?.role);
+const isCustomer = () => ['customer','both'].includes(profile?.role);
+const options = (list, chosen) => list.map(x => `<option${x === chosen ? ' selected' : ''}>${esc(x)}</option>`).join('');
+const list = text => [...new Set(String(text).split(',').map(x => x.trim()).filter(Boolean))].slice(0, 20);
+const mediaUrl = path => `${SUPABASE_URL}/storage/v1/object/public/worker-media/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+// ---------------------------------------------------------------- registration and login
+// Email links return here with any problem described in the URL.
+const linkError = new URLSearchParams(location.hash.slice(1)).get('error_description');
+
+const AUTH_ERRORS = {
+ user_already_exists:'An account with this email already exists. Please log in instead.',
+ email_exists:'An account with this email already exists. Please log in instead.',
+ invalid_credentials:'Incorrect email or password.',
+ email_not_confirmed:'Please confirm your email address first. Check your inbox for the confirmation link.',
+ email_address_invalid:'That email address was not accepted. Please check it and try again.',
+ validation_failed:'Please enter a valid email address.',
+ email_address_not_authorized:'We cannot send an email to this address yet. Please email TaskMate support. The address is on our Contact page.',
+ over_email_send_rate_limit:'Too many emails have been sent. Please wait a while and try again.',
+ over_request_rate_limit:'Too many attempts. Please wait a few minutes and try again.',
+ signup_disabled:'New registrations are currently turned off.',
+ email_provider_disabled:'Email registration is currently turned off.',
+ same_password:'Choose a password that is different from your old one.'
+};
+function authError(error) {
+ if (AUTH_ERRORS[error?.code]) return new Error(AUTH_ERRORS[error.code]);
+ if (error?.name === 'AuthRetryableFetchError' || error instanceof TypeError) {
+  return new Error(error.status
+   ? 'The TaskMate account service had a problem and could not finish. Please try again in a few minutes.'
+   : 'We could not reach the TaskMate account service. Check your internet connection and try again.');
+ }
+ // Supabase explains some problems itself, such as which password rule failed.
+ const text = error?.message;
+ return new Error(text && text !== '{}' ? text : 'Something went wrong. Please try again.');
+}
+
+function showAuth(mode) {
+ if (!db) {
+  return openModal('<h2>Accounts are unavailable</h2><div class="error">The account service did not load. Refresh the page and try again.</div>');
+ }
+ if (mode === 'forgot') {
+  return openModal(`<h2>Reset your password</h2>
+   <form data-form="forgot">
+    <label for="authEmail">Email address</label>
+    <input id="authEmail" name="email" type="email" required autocomplete="email">
+    ${formEnd('Send reset link')}
+   </form>`);
+ }
+ const login = mode === 'login';
+ openModal(`<h2>${login ? 'Login to TaskMate' : 'Create your account'}</h2>
+  <form data-form="${login ? 'login' : 'register'}">
+   ${login ? '' : `<input type="hidden" name="role" value="${mode}">
+   <p class="muted">${mode === 'customer' ? 'Customer account: post jobs and hire workers.' : 'Worker account: find jobs and send quotes. Free to join.'}</p>
+   <label for="authName">Full name</label>
+   <input id="authName" name="name" required autocomplete="name" maxlength="120">`}
+   <label for="authEmail">Email address</label>
+   <input id="authEmail" name="email" type="email" required autocomplete="email">
+   <label for="authPassword">Password</label>
+   <input id="authPassword" name="password" type="password" required autocomplete="${login ? 'current-password' : 'new-password'}" ${login ? '' : 'minlength="8" placeholder="At least 8 characters"'}>
+   ${login ? '' : `<label class="check" for="authTerms"><input id="authTerms" name="terms" type="checkbox" required>
+    <span>I am 18 or over and agree to the <a href="/terms" target="_blank">Terms and Conditions</a>. I have read the <a href="/privacy" target="_blank">Privacy Policy</a>.</span></label>`}
+   ${formEnd(login ? 'Login' : 'Create account')}
+  </form>
+  ${login ? '<p><button class="btn small secondary" data-action="auth" data-mode="forgot">Forgot your password?</button></p>' : ''}`);
+}
+
+async function loadAccount() {
+ user = null; profile = null; isAdmin = false;
+ if (!db) return;
+ const {data} = await db.auth.getSession();
+ if (!data.session) return;
+ user = data.session.user;
+ try {
+  [profile, isAdmin] = await Promise.all([
+   ok(db.from('profiles').select('*').eq('id', user.id).maybeSingle()),
+   rpc('am_i_admin')
+  ]);
+ } catch (error) {
+  say(error.message, 'error');
+ }
+}
+
+// ---------------------------------------------------------------- page frame
+function drawFrame(page) {
+ $('accountArea').innerHTML = user
+  ? `<span>${esc(profile?.display_name || user.email)}</span>
+     ${isAdmin ? '<a class="btn small secondary" href="/admin">Admin</a>' : ''}
+     <button class="btn small secondary" data-action="logout">Logout</button>`
+  : `<button class="btn" data-action="auth" data-mode="customer">Customer Sign Up</button>
+     <button class="btn secondary" data-action="auth" data-mode="worker">Worker Sign Up</button>
+     <button class="btn secondary" data-action="auth" data-mode="login">Login</button>`;
+ const tabs = [
+  ['browse','Browse jobs'], ['workers','Find workers'],
+  !user || isCustomer() ? ['post','Post a job'] : null,
+  user && isCustomer() ? ['jobs','My jobs'] : null,
+  user && isWorker() ? ['quotes','My quotes'] : null,
+  user ? ['bookings','Bookings'] : null,
+  user && isWorker() ? ['dashboard','Dashboard'] : null,
+  !user || isWorker() ? ['membership', user ? 'Membership' : 'Worker rates'] : null,
+  user ? ['profile','Profile'] : null
+ ].filter(Boolean);
+ $('tabs').innerHTML = tabs.map(([id, name]) =>
+  `<a class="tab${id === page ? ' active' : ''}" ${id === page ? 'aria-current="page"' : ''} style="text-decoration:none" href="#${id}">${name}</a>`).join('');
+ $('hero').classList.toggle('hidden', Boolean(user) || page !== 'browse');
+}
+
+const needLogin = text => `<div class="panel"><h2>Log in to continue</h2><p>${esc(text)}</p>
+ <button class="btn" data-action="auth" data-mode="login">Login</button>
+ <button class="btn secondary" data-action="auth" data-mode="customer">Customer Sign Up</button>
+ <button class="btn secondary" data-action="auth" data-mode="worker">Worker Sign Up</button></div>`;
+
+const empty = (text, link = '') => `<div class="empty">${esc(text)}${link ? '<br><br>' + link : ''}</div>`;
+const budget = job => `${money(job.budget_cents)}${job.budget_flexible ? '<div class="meta">flexible</div>' : ''}`;
+const place = x => [x.suburb, x.state].filter(Boolean).map(esc).join(', ');
+
+function avatar(w) {
+ return w.avatar_path
+  ? `<img class="avatar" src="${esc(mediaUrl(w.avatar_path))}" alt="">`
+  : `<span class="avatar" aria-hidden="true">${esc((w.name || '?').slice(0, 1).toUpperCase())}</span>`;
+}
+function badges(w) {
+ return `${w.professional ? '<span class="tag gold">★ Professional Gold</span>' : ''}
+  <span class="tag">${esc(w.tier)} tier</span>
+  ${w.review_count ? `<span class="tag green">★ ${esc(w.rating)} (${w.review_count})</span>` : '<span class="tag grey">No reviews yet</span>'}
+  <span class="tag grey">${w.completed_jobs} job${w.completed_jobs === 1 ? '' : 's'} done</span>`;
+}
+function person(w) {
+ return `<div class="person">${avatar(w)}<div>
+  <h3>${esc(w.business_name || w.name)}</h3>
+  <div class="meta">${w.business_name ? esc(w.name) + ' · ' : ''}${place(w) || 'Location not given'}</div>
+  ${w.headline ? `<div>${esc(w.headline)}</div>` : ''}${badges(w)}</div></div>`;
+}
+
+// ---------------------------------------------------------------- pages
+const filters = {search:'', area:'', category:'', wsearch:'', warea:''};
+
+async function drawJobs() {
+ const jobs = await rpc('browse_jobs', {p_search:filters.search, p_area:filters.area, p_category:filters.category});
+ if (!$('results')) return;
+ $('results').innerHTML = jobs.length ? jobs.map(job => `<article class="job">
+  <div class="jobtop"><div><h3>${esc(job.title)}</h3>
+   <div class="meta">📍 ${place(job)} · ${job.preferred_date ? 'Needed ' + day(job.preferred_date) : 'Flexible date'}</div></div>
+   <div class="price">${budget(job)}</div></div>
+  <span class="tag">${esc(job.category)}</span>
+  ${job.mine ? '<span class="tag green">Your job</span>' : ''}${job.quoted ? '<span class="tag green">You quoted</span>' : ''}
+  ${job.description ? `<p>${esc(job.description.length > 220 ? job.description.slice(0, 220) + '…' : job.description)}</p>` : '<p class="muted">Log in to read the full description.</p>'}
+  <div class="jobactions"><span class="meta">${job.quote_count} quote${job.quote_count === 1 ? '' : 's'} · Posted ${day(job.created_at)}</span>
+   <a class="btn secondary" href="#job/${esc(job.id)}">${job.mine ? 'View quotes' : 'View / quote'}</a></div>
+ </article>`).join('')
+  : empty(filters.search || filters.area || filters.category ? 'No open jobs match your search.' : 'No open jobs yet. New jobs appear here as soon as they are posted.',
+    !user || isCustomer() ? '<a class="btn" href="#post">Post a job</a>' : '');
+}
+
+async function drawWorkers() {
+ const workers = await rpc('list_workers', {p_search:filters.wsearch, p_area:filters.warea});
+ if (!$('results')) return;
+ const card = w => `<article class="job">${person(w)}
+  <p>${esc((w.bio || '').length > 180 ? w.bio.slice(0, 180) + '…' : w.bio)}</p>
+  <div>${w.skills.slice(0, 6).map(s => `<span class="tag">${esc(s)}</span>`).join('')}</div>
+  <div class="jobactions"><span class="meta">${w.service_areas.length ? 'Works in ' + esc(w.service_areas.slice(0, 4).join(', ')) : ''}</span>
+  <a class="btn secondary" href="#worker/${esc(w.id)}">View profile</a></div></article>`;
+ const featured = workers.filter(w => w.professional), others = workers.filter(w => !w.professional);
+ $('results').innerHTML = workers.length
+  ? (featured.length ? `<h3>Featured professionals</h3>${featured.map(card).join('')}` : '')
+    + (others.length ? `${featured.length ? '<h3>All workers</h3>' : ''}${others.map(card).join('')}` : '')
+  : empty(filters.wsearch || filters.warea ? 'No workers match your search.' : 'No worker profiles yet.');
+}
+
+async function jobPhotos(jobId) {
+ const box = db.storage.from('job-photos');
+ const files = await ok(box.list(jobId, {limit:MAX_PHOTOS}));
+ if (!files.length) return '';
+ const signed = await ok(box.createSignedUrls(files.map(f => `${jobId}/${f.name}`), 3600));
+ return `<div class="photos">${signed.filter(s => s.signedUrl).map(s =>
+  `<figure><a href="${esc(s.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(s.signedUrl)}" alt="Job photo"></a></figure>`).join('')}</div>`;
+}
+
+const jobForm = (job = {}) => `
+ <div class="formgrid">
+  <div class="field full"><label for="title">Job title *</label>
+   <input id="title" name="title" required minlength="5" maxlength="120" value="${esc(job.title)}" placeholder="Repair a damaged fence"></div>
+  <div class="field"><label for="cat">Category *</label>
+   <select id="cat" name="category" required><option value="">Choose category</option>${options(CATEGORIES, job.category)}</select></div>
+  <div class="field"><label for="budget">Budget (AUD) *</label>
+   <input id="budget" name="budget" type="number" min="5" max="100000" step="1" required value="${job.budget_cents ? job.budget_cents / 100 : ''}" placeholder="150">
+   <label class="check"><input type="checkbox" name="flexible" ${job.budget_flexible ? 'checked' : ''}> This is only a guide. I am open to quotes.</label></div>
+  <div class="field"><label for="suburb">Suburb *</label>
+   <input id="suburb" name="suburb" required maxlength="100" value="${esc(job.suburb)}" placeholder="Ipswich"></div>
+  <div class="field"><label for="state">State *</label><select id="state" name="state">${options(STATES, job.state || profile?.state || 'QLD')}</select></div>
+  <div class="field"><label for="date">When needed?</label>
+   <input id="date" name="date" type="date" min="${today()}" value="${esc(job.preferred_date)}"></div>
+  ${job.id ? '' : `<div class="field"><label for="photos">Photos (up to ${MAX_PHOTOS})</label>
+   <input id="photos" name="photos" type="file" accept="image/*" multiple></div>`}
+  <div class="field full"><label for="description">Description *</label>
+   <textarea id="description" name="description" rows="5" required minlength="10" maxlength="3000" placeholder="Explain the work...">${esc(job.description)}</textarea></div>
+ </div>`;
+
+const STEPS = [['pending','Awarded'],['confirmed','Accepted'],['in_progress','In progress'],['awaiting_confirmation','Done'],['completed','Confirmed']];
+
+function bookingCard(b) {
+ const worker = b.role === 'worker', at = STEPS.findIndex(s => s[0] === b.stage), p = b.payment, id = `data-id="${esc(b.id)}"`;
+ const act = (action, label, kind = '') => `<button class="btn small ${kind}" data-action="${action}" ${id}>${label}</button>`;
+ const report = act('reportProblem', 'Report a problem', 'secondary'), cancel = act('askCancel', 'Cancel booking', 'danger');
+ let text = '', buttons = '';
+ if (b.stage === 'pending') {
+  text = worker ? 'The customer chose your quote. Accept the job to confirm it.' : 'Waiting for the worker to accept.';
+  buttons = worker ? `<button class="btn small" data-action="askAccept" ${id} data-date="${esc(b.date)}">Accept job</button>${act('declineJob', 'Decline', 'danger')}` : cancel;
+ } else if (b.stage === 'confirmed') {
+  text = `Booked for ${day(b.date)}.`; buttons = (worker ? act('startJob', 'Start job') : '') + report + cancel;
+ } else if (b.stage === 'in_progress') {
+  text = 'Work is under way.'; buttons = (worker ? act('markDone', 'Mark as done') : '') + report + cancel;
+ } else if (b.stage === 'awaiting_confirmation') {
+  text = worker ? 'Waiting for the customer to confirm the job is done.' : 'The worker says this job is done. Please check the work.';
+  buttons = (worker ? '' : act('confirmDone', 'Confirm job is done')) + report;
+ } else if (b.stage === 'disputed') {
+  text = 'A problem was reported. TaskMate is reviewing it.';
+ } else if (b.stage === 'cancelled') {
+  text = `Cancelled by ${b.cancelled_by === 'admin' ? 'TaskMate' : b.cancelled_by === b.role ? 'you' : 'the ' + b.cancelled_by}.`;
+ } else if (b.stage === 'completed') {
+  if (p?.status === 'pending') {
+   text = worker ? (b.worker_can_be_paid ? 'Waiting for the customer to pay.' : 'Set up payouts on your dashboard so the customer can pay you.')
+    : 'Job confirmed. Please pay for the work.';
+   if (p.failure_reason) text += ` The last payment did not go through: ${p.failure_reason}`;
+   buttons = (worker ? '' : act('payJob', `Pay ${money(b.amount_cents)}`)) + report;
+  } else if (p?.status === 'paid') {
+   text = p.refund_status === 'refunded' ? 'Payment refunded.' : `Paid ${day(p.paid_at)}.` + (p.refund_status === 'partial' ? ` ${money(p.refunded_cents)} was refunded.` : '');
+   buttons = (!worker && !b.reviewed ? `<button class="btn small" data-action="askReview" data-job="${esc(b.job_id)}" data-worker="${esc(b.worker_id)}">Leave a review</button>` : '') + report;
+  }
+ }
+ return `<article class="job"><div class="jobtop"><div><h3>${esc(b.title)}</h3>
+   <div class="meta">${worker ? 'Customer' : 'Worker'}: ${worker ? esc(b.other_name) : `<a href="#worker/${esc(b.worker_id)}">${esc(b.other_name)}</a>`} · ${esc(b.suburb)}
+   ${b.other_phone ? ` · <a href="tel:${esc(b.other_phone.replace(/[^+\d]/g, ''))}">${esc(b.other_phone)}</a>` : ''}</div></div>
+   <div class="price">${money(b.amount_cents)}</div></div>
+  ${at >= 0 ? `<ol class="steps">${STEPS.map((s, i) => `<li class="${i <= at ? 'done' : ''}">${s[1]}</li>`).join('')}</ol>` : ''}
+  <p>${esc(text)}</p>
+  ${worker && p?.net_cents != null && p.status !== 'cancelled' ? `<p class="meta">Commission ${percent(p.commission_rate_bps)}: ${money(p.commission_cents)}${p.gst_cents ? ` + GST ${money(p.gst_cents)}` : ''} · You receive ${money(p.net_cents)}</p>` : ''}
+  <div>${buttons}</div></article>`;
+}
+
+function tierCards(tiers, currentRank) {
+ return `<div class="grid4">${tiers.map(t => `<div class="box${t.rank === currentRank ? ' now' : ''}">
+  <h3>${esc(t.name)}</h3><div class="big">${percent(t.commission_bps)}</div><div class="muted">commission</div>
+  <p>${t.rank === 1 ? 'Where every worker starts.' : `Earn ${money(t.min_earnings_cents)}+ in 30 days and complete ${percent(t.min_completion_bps)}+ of accepted jobs.`}</p>
+  <span class="tag green">Free to earn</span>${t.rank === currentRank ? ' <span class="tag">Your tier</span>' : ''}</div>`).join('')}</div>`;
+}
+
+const pages = {
+ async browse(view) {
+  view.innerHTML = `<div class="layout" style="padding-bottom:0"><div class="panel">
+    <h2>Jobs near you</h2>
+    <div class="formgrid">
+     <div class="field"><label for="search">Search jobs</label><input id="search" data-filter="search" value="${esc(filters.search)}" placeholder="Search jobs or skills..."></div>
+     <div class="field"><label for="area">Area</label><input id="area" data-filter="area" value="${esc(filters.area)}" placeholder="Suburb"></div>
+     <div class="field"><label for="fcat">Category</label><select id="fcat" data-filter="category"><option value="">All categories</option>${options(CATEGORIES, filters.category)}</select></div>
+    </div><div id="results" class="jobs"><p class="muted">Loading jobs…</p></div></div>
+   <aside class="side"><h3>How TaskMate works</h3><ol><li>Customers post a job.</li><li>Workers send quotes.</li><li>Customers choose a worker.</li>
+    <li>The customer confirms the work is done, then pays online.</li><li>The customer leaves a review.</li></ol>
+    <p><a href="#membership">See worker commission rates</a></p></aside></div>`;
+  await drawJobs();
+ },
+
+ async workers(view) {
+  view.innerHTML = `<div class="panel"><h2>Find workers</h2><div class="formgrid">
+    <div class="field"><label for="wsearch">Service or name</label><input id="wsearch" data-filter="wsearch" value="${esc(filters.wsearch)}" placeholder="Cleaning"></div>
+    <div class="field"><label for="warea">Area</label><input id="warea" data-filter="warea" value="${esc(filters.warea)}" placeholder="Suburb"></div></div>
+   <div id="results" class="jobs"><p class="muted">Loading workers…</p></div></div>`;
+  await drawWorkers();
+ },
+
+ async worker(view, id) {
+  const w = await rpc('worker_profile', {p_worker:id});
+  view.innerHTML = !w ? `<div class="panel">${empty('This worker profile is not available.')}</div>` : `<div class="panel">
+   ${person(w)}<p class="pre">${esc(w.bio || 'No description yet.')}</p>
+   ${w.website ? `<p><a href="${esc(w.website)}" target="_blank" rel="noopener nofollow ugc">Visit website</a></p>` : ''}
+   ${w.skills.length ? `<h3>Services</h3>${w.skills.map(s => `<span class="tag">${esc(s)}</span>`).join('')}` : ''}
+   ${w.service_areas.length ? `<h3>Service areas</h3>${w.service_areas.map(s => `<span class="tag grey">${esc(s)}</span>`).join('')}` : ''}
+   ${w.portfolio_paths.length ? `<h3>Portfolio</h3><div class="photos">${w.portfolio_paths.map(p => `<figure><a href="${esc(mediaUrl(p))}" target="_blank" rel="noopener"><img src="${esc(mediaUrl(p))}" alt="Portfolio photo"></a></figure>`).join('')}</div>` : ''}
+   <h3>Reviews</h3>${w.reviews.length ? w.reviews.map(r => `<p><strong>${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</strong> <span class="meta">${day(r.date)}</span><br>${esc(r.comment)}</p>`).join('') : '<p class="muted">No reviews yet.</p>'}
+   </div>`;
+ },
+
+ async post(view) {
+  if (!user) return view.innerHTML = needLogin('Create a free customer account to post a job.');
+  if (!isCustomer()) return view.innerHTML = `<div class="panel"><h2>Post a job</h2><p>You have a worker account. Turn on customer features in your profile to post jobs too.</p><a class="btn" href="#profile">Open profile</a></div>`;
+  view.innerHTML = `<div class="panel"><h2>Post a job</h2>
+   <p class="muted">Anyone can see the title, suburb, budget and date. Only signed-in members can see the description and photos, so leave out your street address and phone number.</p>
+   <form data-form="post">${jobForm()}${formEnd('Publish job')}</form></div>`;
+ },
+
+ async jobs(view) {
+  if (!user) return view.innerHTML = needLogin('Log in to see your jobs.');
+  const jobs = await ok(db.from('jobs').select('*, quotes(status)').eq('customer_id', user.id).order('created_at', {ascending:false}));
+  const LABEL = {open:'Open for quotes',assigned:'Worker chosen',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled',disputed:'Problem reported'};
+  view.innerHTML = `<div class="panel"><div class="heading"><h2>My jobs</h2><a class="btn" href="#post">＋ Post a job</a></div><div class="jobs">${
+   jobs.length ? jobs.map(j => { const n = j.quotes.filter(q => q.status === 'pending').length; return `<article class="job">
+    <div class="jobtop"><div><h3>${esc(j.title)}</h3><div class="meta">📍 ${place(j)} · Posted ${day(j.created_at)}</div></div><div class="price">${budget(j)}</div></div>
+    <span class="tag ${j.status === 'completed' ? 'green' : j.status === 'cancelled' ? 'grey' : j.status === 'disputed' ? 'red' : ''}">${LABEL[j.status]}</span>
+    ${j.status === 'open' ? `<span class="tag green">${n} quote${n === 1 ? '' : 's'}</span>` : ''}
+    <div class="jobactions"><span></span><a class="btn secondary" href="#job/${esc(j.id)}">${j.status === 'open' ? 'Compare quotes' : 'View job'}</a></div></article>`; }).join('')
+   : empty('You have not posted any jobs yet.')}</div></div>`;
+ },
+
+ async job(view, id) {
+  if (!user) return view.innerHTML = needLogin('Create a free account to read the full job and send a quote.');
+  const job = await ok(db.from('jobs').select('*').eq('id', id).maybeSingle());
+  if (!job) return view.innerHTML = `<div class="panel">${empty('This job is no longer available.', '<a class="btn" href="#browse">Browse jobs</a>')}</div>`;
+  const mine = job.customer_id === user.id;
+  const [photos, quotes, ownQuotes] = await Promise.all([
+   jobPhotos(id).catch(() => ''),
+   mine ? rpc('job_quotes', {p_job:id}) : [],
+   !mine && isWorker() ? ok(db.from('quotes').select('*').eq('job_id', id).eq('worker_id', user.id)) : []
+  ]);
+  const own = ownQuotes[0];
+  let side = '';
+  if (mine) {
+   side = `<div class="panel"><h2>Quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
+     <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents)}</div></div>
+     <p>${esc(q.message)}</p><div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile</a>
+     ${job.status === 'open' && q.status === 'pending' ? `<button class="btn" data-action="acceptQuote" data-id="${esc(q.id)}">Accept quote</button>`
+      : `<span class="tag ${q.status === 'accepted' ? 'green' : 'grey'}">${q.status === 'accepted' ? 'Accepted' : q.status === 'declined' ? 'Not chosen' : 'Pending'}</span>`}</div></article>`).join('')
+     : empty('No quotes yet. Workers can see your job now.')}</div></div>`;
+  } else if (job.status === 'open' && isWorker()) {
+   side = own?.status === 'declined' ? '<div class="panel"><p>The customer declined your quote on this job.</p></div>' : `<div class="panel"><h2>${own?.status === 'pending' ? 'Change your quote' : 'Send a quote'}</h2>
+    <form data-form="quote"><input type="hidden" name="job" value="${esc(id)}">
+     <label for="amount">Your total price (AUD) *</label><input id="amount" name="amount" type="number" min="5" max="100000" step="0.01" required value="${own?.status === 'pending' ? own.amount_cents / 100 : ''}">
+     <p class="meta" id="quotenet" aria-live="polite"></p>
+     <label for="message">Message to the customer *</label><textarea id="message" name="message" rows="4" required minlength="5" maxlength="1500">${esc(own?.status === 'pending' ? own.message : '')}</textarea>
+     ${formEnd(own?.status === 'pending' ? 'Update quote' : 'Send quote')}</form>
+     ${own?.status === 'pending' ? `<button class="btn small danger" data-action="withdrawQuote" data-id="${esc(own.id)}">Withdraw quote</button>` : ''}</div>`;
+  } else if (job.status === 'open') {
+   side = '<div class="panel"><p>Only worker accounts can send quotes. You can turn on worker features in your <a href="#profile">profile</a>.</p></div>';
+  }
+  view.innerHTML = `<div class="panel"><div class="jobtop"><h2 style="margin-top:0">${esc(job.title)}</h2><div class="price">${budget(job)}</div></div>
+   <div class="meta">📍 ${place(job)} · ${job.preferred_date ? 'Needed ' + day(job.preferred_date) : 'Flexible date'} · Posted ${day(job.created_at)}</div>
+   <span class="tag">${esc(job.category)}</span><p class="pre">${esc(job.description)}</p>${photos}
+   ${mine && job.status === 'open' ? `<button class="btn small secondary" data-action="editJob" data-id="${esc(id)}">Edit job</button>
+    <button class="btn small secondary" data-action="addPhotos" data-id="${esc(id)}">Add photos</button>
+    <button class="btn small danger" data-action="askCancelJob" data-id="${esc(id)}">Cancel job</button>` : ''}
+   ${mine && !['open','cancelled'].includes(job.status) ? '<a class="btn" href="#bookings">View booking</a>' : ''}</div>${side}`;
+  if ($('amount')) { quoteRate = (await rpc('worker_dashboard')).commission_bps; showQuoteNet(); }
+ },
+
+ async quotes(view) {
+  if (!user) return view.innerHTML = needLogin('Log in to see your quotes.');
+  const quotes = await rpc('my_quotes');
+  const LABEL = {pending:['Waiting for customer',''],accepted:['Accepted','green'],declined:['Not chosen','grey'],withdrawn:['Withdrawn','grey']};
+  view.innerHTML = `<div class="panel"><h2>My quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
+   <div class="jobtop"><div><h3>${esc(q.job_title)}</h3><div class="meta">📍 ${esc(q.suburb)} · Sent ${day(q.created_at)}</div></div><div class="price">${money(q.amount_cents)}</div></div>
+   <span class="tag ${LABEL[q.status][1]}">${LABEL[q.status][0]}</span><p>${esc(q.message)}</p>
+   <a class="btn small secondary" href="${q.status === 'accepted' ? '#bookings' : '#job/' + esc(q.job_id)}">${q.status === 'accepted' ? 'View booking' : 'View job'}</a></article>`).join('')
+   : empty('You have not sent any quotes yet.', '<a class="btn" href="#browse">Browse jobs</a>')}</div></div>`;
+ },
+
+ async bookings(view) {
+  if (!user) return view.innerHTML = needLogin('Log in to see your bookings.');
+  const all = await rpc('my_bookings');
+  const past = b => b.stage === 'cancelled' || (b.stage === 'completed' && b.payment?.status !== 'pending');
+  const now = all.filter(b => !past(b)), old = all.filter(past);
+  view.innerHTML = `<div class="panel"><h2>Current bookings</h2><div class="jobs">${now.length ? now.map(bookingCard).join('') : empty('No current bookings.')}</div></div>
+   ${old.length ? `<div class="panel"><h2>History</h2><div class="jobs">${old.map(bookingCard).join('')}</div></div>` : ''}`;
+ },
+
+ async dashboard(view) {
+  if (!user || !isWorker()) return view.innerHTML = needLogin('The dashboard is for worker accounts.');
+  const [d, bookings] = await Promise.all([rpc('worker_dashboard'), rpc('my_bookings')]);
+  const t = d.tier, tier = d.tiers.find(x => x.rank === t.tier_rank), next = d.tiers.find(x => x.rank === t.tier_rank + 1);
+  const paid = bookings.filter(b => b.role === 'worker' && b.payment && b.payment.status !== 'cancelled');
+  const bar = (value, goal) => `<div class="bar"><i style="width:${Math.min(100, goal ? value / goal * 100 : 100)}%"></i></div>`;
+  const EVENT = {started:'Started at', upgraded:'Moved up to', downgraded:'Moved to', grace_started:'Grace period started. Current results match', grace_cleared:'Grace period ended. Kept'};
+  view.innerHTML = `
+   ${t.grace_ends_at ? `<div class="warn"><strong>Your ${esc(tier.name)} tier is protected until ${day(t.grace_ends_at)}.</strong> Your recent results are below the ${esc(tier.name)} requirements. Meet them again by then to keep your tier.</div>` : ''}
+   <div class="grid3" style="margin-bottom:18px">
+    <div class="box now"><div class="muted">Your commission rate</div><div class="big">${percent(d.commission_bps)}</div>
+     <div>${d.professional && tier.commission_bps > d.commission_bps ? 'Professional Gold rate' : `${esc(tier.name)} tier rate`}${d.gst_enabled ? ' + GST' : ''}</div></div>
+    <div class="box"><div class="muted">Achievement tier</div><div class="big">${esc(tier.name)}</div>
+     <div>Since ${day(t.tier_since)}</div>${d.professional ? '<span class="tag gold">★ Professional Gold member</span>' : ''}</div>
+    <div class="box"><div class="muted">Paid jobs, last 30 days</div><div class="big">${money(t.earnings_cents)}</div>
+     <div>Completion rate: ${percent(t.completion_bps)}</div></div></div>
+   <div class="panel"><h2>${next ? `Your progress to ${esc(next.name)}` : 'You are at the top tier'}</h2>
+    ${next ? `<div class="grid2"><div><strong>Earnings</strong>${bar(t.earnings_cents, next.min_earnings_cents)}
+      <div class="meta">${money(t.earnings_cents)} of ${money(next.min_earnings_cents)}${t.earnings_cents < next.min_earnings_cents ? ` · ${money(next.min_earnings_cents - t.earnings_cents)} to go` : ' · Met'}</div></div>
+     <div><strong>Completion rate</strong>${bar(t.completion_bps || 0, next.min_completion_bps)}
+      <div class="meta">${percent(t.completion_bps)} of ${percent(next.min_completion_bps)} needed${(t.completion_bps || 0) >= next.min_completion_bps ? ' · Met' : ''}</div></div></div>
+     <p>Reach both to move to ${percent(next.commission_bps)} commission. It is automatic and free.</p>` : `<p>Keep your results up to stay on ${percent(tier.commission_bps)}.</p>`}
+    <details><summary>How this is worked out</summary><ul>
+     <li>Earnings are the full price of jobs that customers confirmed and paid for in the last 30 days. Refunded, disputed and fraudulent payments do not count.</li>
+     <li>Completion rate covers jobs you accepted over the last ${d.completion_window_days} days: ${t.completed_count} completed out of ${t.eligible_count}.</li>
+     <li>Counted against you: cancelling a job you accepted, a customer cancelling because you were unavailable, a dispute decided against you, and work left unfinished more than ${d.overdue_days} days after the booked date.</li>
+     <li>Not counted: declining a job before you accept it, a customer changing their mind, and open disputes.</li>
+     <li>If your results drop, you keep your tier for a 30-day grace period.</li></ul></details>
+    ${d.history.length ? `<details><summary>Tier history</summary><ul>${d.history.map(h => `<li>${day(h.created_at)}: ${EVENT[h.event]} ${esc(d.tiers.find(x => x.rank === h.to_rank).name)}</li>`).join('')}</ul></details>` : ''}</div>
+   <div class="panel"><h2>Payouts</h2><div id="payouts"><p class="muted">Checking your payout account…</p></div></div>
+   <div class="panel"><h2>Earnings and commission</h2><div class="grid3">
+     <div><div class="muted">Customers paid</div><div class="big">${money(d.totals.paid_cents)}</div></div>
+     <div><div class="muted">Commission${d.gst_enabled || d.totals.gst_cents ? ' + GST' : ''}</div><div class="big">${money(d.totals.commission_cents + d.totals.gst_cents)}</div></div>
+     <div><div class="muted">Your share</div><div class="big">${money(d.totals.paid_cents - d.totals.commission_cents - d.totals.gst_cents)}</div></div></div>
+    ${d.totals.waiting_cents ? `<p>${money(d.totals.waiting_cents)} more is waiting for customers to pay.</p>` : ''}
+    ${paid.length ? `<div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th><th class="num">Price</th><th class="num">Rate</th><th class="num">Commission</th>${paid.some(b => b.payment.gst_cents) ? '<th class="num">GST</th>' : ''}<th class="num">You receive</th></tr></thead><tbody>${
+     paid.map(b => `<tr><td>${esc(b.title)}<div class="meta">${day(b.completed_at)}</div></td><td>${b.payment.refund_status === 'refunded' ? 'Refunded' : b.payment.status === 'paid' ? 'Paid' : 'Waiting for payment'}</td><td class="num">${money(b.amount_cents)}</td><td class="num">${percent(b.payment.commission_rate_bps)}</td><td class="num">${money(b.payment.commission_cents)}</td>${paid.some(x => x.payment.gst_cents) ? `<td class="num">${money(b.payment.gst_cents)}</td>` : ''}<td class="num">${money(b.payment.net_cents)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Completed jobs appear here.</p>'}</div>`;
+  drawPayouts();
+ },
+
+ async membership(view) {
+  const [tiers, d] = await Promise.all([ok(db.from('achievement_tiers').select('*').order('rank')), user && isWorker() ? rpc('worker_dashboard') : null]);
+  const s = d?.subscription, live = s && ['active','past_due','unpaid','paused','trialing'].includes(s.status);
+  const status = !live ? '' : s.status === 'past_due' || s.status === 'unpaid'
+   ? `<div class="error">Your last membership payment did not go through. Update your card to keep your benefits.</div>`
+   : d.professional ? `<div class="notice"><strong>Your membership is active.</strong> ${s.cancel_at_period_end ? `It ends on ${day(s.paid_until)} and will not renew.` : `It renews on ${day(s.current_period_end)}.`}</div>`
+   : '<div class="warn">Stripe is confirming your payment. Benefits start as soon as it is confirmed.</div>';
+  const buy = (interval, price, per, note) => `<div class="option"><div class="big">${price}</div><div>${per}</div><p class="muted">${note}</p>
+    ${live ? '' : user && isWorker() ? `<button class="btn" data-action="askJoin" data-interval="${interval}">Choose ${interval === 'month' ? 'monthly' : 'annual'}</button>` : ''}</div>`;
+  view.innerHTML = `<div class="panel"><h2>Four tiers, all free to earn</h2>
+    <p>Every worker starts at Bronze. Do good work and your commission drops automatically. You never need to buy anything to move up.</p>${tierCards(tiers, d?.tier.tier_rank)}</div>
+   <section class="pro"><span class="tag gold">OPTIONAL MEMBERSHIP</span><h2>TaskMate Professional – Gold</h2>
+    <p>For workers who want to stand out from day one. This is the only paid membership on TaskMate, and you can earn every tier without it.</p>
+    <ul><li>14% commission straight away, or 11.9% once you earn Platinum</li><li>Gold status and a Professional badge</li><li>Featured listing, shown above other workers</li><li>Your quotes are listed first for customers</li><li>Your business name and website on your profile</li><li>Up to 12 portfolio photos instead of 4</li></ul>
+    ${status}
+    <div class="price-switch">${buy('month', '$179', 'AUD per month', 'Renews every month until you cancel.')}${buy('year', '$1,790', 'AUD per year', 'Renews every year. Saves $358 on 12 monthly payments.')}</div>
+    ${live ? `<button class="btn secondary" data-action="updateCard">Update card or see invoices</button>
+      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership">Cancel membership</button>'}` : ''}
+    ${!user ? '<button class="btn" data-action="auth" data-mode="worker">Create a free worker account</button>' : !isWorker() ? '<p class="muted">Professional membership is for worker accounts.</p>' : ''}</section>
+   ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
+     d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+   <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of each job after the customer pays. No job, no fee.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
+ },
+
+ async profile(view) {
+  if (!user) return view.innerHTML = needLogin('Log in to edit your profile.');
+  const p = profile, worker = isWorker();
+  const pro = worker ? (await rpc('worker_dashboard')).professional : false;
+  const field = (name, label, attrs = '') => `<div class="field"><label for="p-${name}">${label}</label><input id="p-${name}" name="${name}" value="${esc(p[name])}" ${attrs}></div>`;
+  view.innerHTML = `<div class="panel"><h2>Your profile</h2><form data-form="profile"><div class="formgrid">
+    ${field('display_name', 'Name *', 'required maxlength="120" autocomplete="name"')}
+    ${field('phone', 'Phone (shared only with people you have a booking with)', 'type="tel" maxlength="30" autocomplete="tel"')}
+    ${field('suburb', 'Suburb', 'maxlength="100"')}
+    <div class="field"><label for="p-state">State</label><select id="p-state" name="state">${options(STATES, p.state)}</select></div>
+    <div class="field full"><label for="p-role">I use TaskMate to</label><select id="p-role" name="role">${[['customer','Hire workers'],['worker','Find work'],['both','Hire workers and find work']].map(([v, l]) => `<option value="${v}"${v === p.role ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${worker ? `<div class="field full"><h3>Worker profile</h3><p class="muted">Add your services and a description to appear in Find workers.</p></div>
+     <div class="field full"><label for="p-headline">Headline</label><input id="p-headline" name="headline" maxlength="120" value="${esc(p.headline)}" placeholder="Reliable gardener with 10 years' experience"></div>
+     <div class="field full"><label for="p-bio">About you and your work</label><textarea id="p-bio" name="bio" rows="5" maxlength="2000">${esc(p.bio)}</textarea></div>
+     <div class="field"><label for="p-skills">Services, separated by commas</label><input id="p-skills" name="skills" value="${esc(p.skills.join(', '))}" placeholder="Gardening, Lawn mowing"></div>
+     <div class="field"><label for="p-areas">Service areas, separated by commas</label><input id="p-areas" name="service_areas" value="${esc(p.service_areas.join(', '))}" placeholder="Ipswich, Springfield"></div>
+     ${field('abn', 'ABN (private)', 'inputmode="numeric" maxlength="14" placeholder="11 digits"')}
+     ${field('business_name', `Business name${pro ? '' : ' (shown with Professional)'}`, 'maxlength="120"')}
+     ${field('website', `Website${pro ? '' : ' (shown with Professional)'}`, 'type="url" maxlength="200" placeholder="https://"')}` : ''}
+   </div>${formEnd('Save profile')}</form></div>
+   ${worker ? `<div class="panel"><h2>Photos</h2><h3>Profile photo</h3><div class="person">${avatar({...p, name:p.display_name})}<div><label for="avatarfile">Choose a photo</label><input id="avatarfile" type="file" accept="image/*" data-upload="avatar"></div></div>
+    <h3>Portfolio</h3><p class="muted">Show your past work. ${pro ? 'You can show up to 12 photos.' : 'Customers see your first 4 photos. Professional members can show 12.'}</p>
+    <div class="photos">${p.portfolio_paths.map(path => `<figure><img src="${esc(mediaUrl(path))}" alt="Portfolio photo"><button data-action="removePhoto" data-path="${esc(path)}" aria-label="Remove photo">✕</button></figure>`).join('')}</div>
+    ${p.portfolio_paths.length < 12 ? '<label for="portfoliofile">Add photos</label><input id="portfoliofile" type="file" accept="image/*" multiple data-upload="portfolio">' : ''}
+    <p><a href="#worker/${esc(user.id)}">See your public profile</a></p></div>` : ''}`;
+ }
+};
+
+async function drawPayouts() {
+ let html;
+ try {
+  const s = await api('payouts/status');
+  html = s.ready ? '<div class="notice">Your payout account is ready. Your share of each job goes to it when the customer pays.</div><button class="btn small secondary" data-action="startPayouts">Update payout details</button>'
+   : `<p>${s.started ? 'Stripe still needs some details before you can be paid.' : 'Customers pay online through Stripe. Set up a payout account so your share can reach your bank.'}</p>
+      <button class="btn" data-action="startPayouts">${s.started ? 'Finish payout setup' : 'Set up payouts'}</button><p class="muted">Stripe checks your identity and bank details. TaskMate does not see them.</p>`;
+ } catch (error) { html = `<div class="error">${esc(error.message)}</div>`; }
+ if ($('payouts')) $('payouts').innerHTML = html;
+}
+
+// ---------------------------------------------------------------- photos
+/** Shrinks a photo in the browser. This also removes hidden data such as where it was taken. */
+async function shrink(file) {
+ let image;
+ try { image = await createImageBitmap(file); } catch { throw new Error(`"${file.name}" could not be read. Use a JPG, PNG or WebP photo.`); }
+ const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+ const canvas = document.createElement('canvas');
+ canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale);
+ const pen = canvas.getContext('2d');
+ pen.fillStyle = '#fff'; pen.fillRect(0, 0, canvas.width, canvas.height);
+ pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+ return new Promise(done => canvas.toBlob(done, 'image/jpeg', .85));
+}
+async function upload(bucket, folder, files) {
+ const paths = [];
+ for (const file of files) {
+  const path = `${folder}/${crypto.randomUUID()}.jpg`;
+  await ok(db.storage.from(bucket).upload(path, await shrink(file), {contentType:'image/jpeg'}));
+  paths.push(path);
+ }
+ return paths;
+}
+async function saveProfile(changes) {
+ profile = await ok(db.from('profiles').update({...changes, updated_at:new Date().toISOString()}).eq('id', user.id).select().single());
+}
+
+// ---------------------------------------------------------------- buttons and forms
+let quoteRate = null;
+function showQuoteNet() {
+ const amount = Math.round(Number($('amount')?.value) * 100);
+ if ($('quotenet')) $('quotenet').textContent = amount > 0 && quoteRate
+  ? `At your ${percent(quoteRate)} commission you would receive about ${money(amount - Math.round(amount * quoteRate / 10000))}, before any GST on the commission.` : '';
+}
+const change = (name, message, args = d => ({p_booking:d.id})) => async d => {
+ await rpc(name, args(d)); closeModal(); await draw(); say(message);
+};
+const go = async path => { location.href = (await api(...path)).url; };
+
+const actions = {
+ closeModal,
+ auth: d => showAuth(d.mode),
+ async logout() {
+  const {error} = await db.auth.signOut();
+  if (error) throw authError(error);
+  await loadAccount();
+  await visit('browse', 'You have logged out.');
+ },
+ acceptQuote: async d => { await rpc('accept_quote', {p_quote:d.id}); await visit('bookings', 'Quote accepted. The worker now needs to accept the job.'); },
+ withdrawQuote: change('withdraw_quote', 'Your quote was withdrawn.', d => ({p_quote:d.id})),
+ async editJob(d) {
+  const job = await ok(db.from('jobs').select('*').eq('id', d.id).single());
+  openModal(`<h2>Edit job</h2><form data-form="editJob"><input type="hidden" name="id" value="${esc(d.id)}">${jobForm(job)}${formEnd('Save changes')}</form>`);
+ },
+ addPhotos: d => openModal(`<h2>Add photos</h2><form data-form="addPhotos"><input type="hidden" name="id" value="${esc(d.id)}"><label for="morephotos">Photos (up to ${MAX_PHOTOS} per job)</label><input id="morephotos" name="photos" type="file" accept="image/*" multiple required>${formEnd('Upload')}</form>`),
+ askCancelJob: d => openModal(`<h2>Cancel this job?</h2><p>Workers will no longer see it and all quotes will be declined.</p><div class="formerror"></div><button class="btn danger" data-action="cancelJob" data-id="${esc(d.id)}">Cancel job</button>`),
+ cancelJob: change('cancel_job', 'Your job was cancelled.', d => ({p_job:d.id})),
+ askAccept: d => openModal(`<h2>Accept this job</h2><form data-form="acceptJob"><input type="hidden" name="id" value="${esc(d.id)}"><label for="bookdate">Date you will do the work</label><input id="bookdate" name="date" type="date" required min="${today()}" value="${esc(d.date > today() ? d.date : today())}"><p class="muted">Once you accept, cancelling counts against your completion rate.</p>${formEnd('Accept job')}</form>`),
+ declineJob: change('respond_to_booking', 'You declined the job. This does not affect your completion rate.', d => ({p_booking:d.id, p_accept:false})),
+ startJob: change('start_booking', 'Job started.'),
+ markDone: change('mark_booking_done', 'Marked as done. The customer has been asked to confirm.'),
+ confirmDone: change('confirm_booking_done', 'Thanks for confirming. You can pay for the job now.'),
+ payJob: d => go(['jobs/pay', {bookingId:d.id}]),
+ askCancel: d => openModal(`<h2>Cancel booking</h2><form data-form="cancelBooking"><input type="hidden" name="id" value="${esc(d.id)}"><label for="reason">Reason</label><select id="reason" name="reason"><option value="plans_changed">My plans changed</option><option value="worker_unavailable">The worker did not turn up or cannot do it</option><option value="other">Another reason</option></select><label for="note">Details (optional)</label><textarea id="note" name="note" rows="3" maxlength="800"></textarea>${formEnd('Cancel booking')}</form>`),
+ reportProblem: d => openModal(`<h2>Report a problem</h2><p>TaskMate will review what happened. The booking is paused until then.</p><form data-form="dispute"><input type="hidden" name="id" value="${esc(d.id)}"><label for="why">What went wrong? *</label><textarea id="why" name="reason" rows="5" required minlength="10" maxlength="2000"></textarea>${formEnd('Send report')}</form>`),
+ askReview: d => openModal(`<h2>Leave a review</h2><form data-form="review"><input type="hidden" name="job" value="${esc(d.job)}"><input type="hidden" name="worker" value="${esc(d.worker)}"><label for="rating">Rating</label><select id="rating" name="rating"><option value="5">★★★★★ Excellent</option><option value="4">★★★★ Good</option><option value="3">★★★ Okay</option><option value="2">★★ Poor</option><option value="1">★ Very poor</option></select><label for="comment">Comment</label><textarea id="comment" name="comment" rows="4" maxlength="1000"></textarea>${formEnd('Post review')}</form>`),
+ askJoin: d => openModal(`<h2>Join TaskMate Professional</h2><p>${d.interval === 'month' ? '<strong>$179 AUD per month</strong>, charged now and every month' : '<strong>$1,790 AUD per year</strong>, charged now and every year'} until you cancel. You can cancel at any time on this page.</p><p class="muted">Membership is optional. All four tiers stay free to earn without it.</p><p class="muted">By continuing you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/refunds" target="_blank">Refund Policy</a>.</p><div class="formerror"></div><button class="btn" data-action="join" data-interval="${esc(d.interval)}">Continue to secure checkout</button>`),
+ join: d => go(['membership/checkout', {interval:d.interval}]),
+ updateCard: () => go(['membership/card']),
+ askCancelMembership: () => openModal('<h2>Cancel Professional?</h2><p>You keep all benefits until the end of the time you have paid for. After that you go back to your earned tier, and you will not be charged again.</p><div class="formerror"></div><button class="btn danger" data-action="cancelMembership">Cancel membership</button>'),
+ async cancelMembership() { await api('membership/cancel'); closeModal(); await draw(); say('Your membership will not renew.'); },
+ async resumeMembership() { await api('membership/resume'); await draw(); say('Your membership will keep renewing.'); },
+ startPayouts: () => go(['payouts/start']),
+ async removePhoto(d) { await saveProfile({portfolio_paths:profile.portfolio_paths.filter(p => p !== d.path)}); await draw(); }
+};
+
+const jobFields = f => ({
+ title:f.title.trim(), description:f.description.trim(), category:f.category, suburb:f.suburb.trim(), state:f.state,
+ budget_cents:Math.round(Number(f.budget) * 100), budget_flexible:Boolean(f.flexible), preferred_date:f.date || null
+});
+const picked = form => [...(form.querySelector('[name=photos]')?.files ?? [])];
+
+const forms = {
+ async login(f) {
+  const {error} = await db.auth.signInWithPassword({email:f.email.trim(), password:f.password});
+  if (error) throw authError(error);
+  await loadAccount(); closeModal();
+  const page = location.hash.slice(1);
+  await visit(page && page !== 'browse' ? page : isCustomer() ? 'jobs' : 'dashboard', 'Welcome back to TaskMate!');
+ },
+ async register(f, form) {
+  if (!f.name.trim()) throw new Error('Please enter your name.');
+  const {data, error} = await db.auth.signUp({email:f.email.trim(), password:f.password, options:{
+   emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role:f.role, terms_version:TERMS_VERSION}
+  }});
+  if (error) throw authError(error);
+  // Supabase reports an already registered email this way instead of as an error.
+  if (data.user?.identities?.length === 0) throw new Error(AUTH_ERRORS.user_already_exists);
+  if (data.session) { await loadAccount(); closeModal(); return visit('profile', 'Your account is ready. Welcome to TaskMate!'); }
+  form.outerHTML = `<div class="notice" role="status">Your ${esc(f.role)} account has been created. We sent a confirmation link to ${esc(f.email)}. Open it to finish signing up.</div>`;
+ },
+ async forgot(f, form) {
+  const {error} = await db.auth.resetPasswordForEmail(f.email.trim(), {redirectTo:location.origin + '/'});
+  if (error) throw authError(error);
+  form.outerHTML = '<div class="notice" role="status">If that email has a TaskMate account, a reset link is on its way.</div>';
+ },
+ async newPassword(f) {
+  const {error} = await db.auth.updateUser({password:f.password});
+  if (error) throw authError(error);
+  closeModal(); say('Your password has been changed.');
+ },
+ async post(f, form) {
+  const files = picked(form);
+  if (files.length > MAX_PHOTOS) throw new Error(`Choose up to ${MAX_PHOTOS} photos.`);
+  const job = await ok(db.from('jobs').insert(jobFields(f)).select('id').single());
+  let note = 'Your job is live. Workers can send quotes now.';
+  try { await upload('job-photos', job.id, files); } catch (error) { note = `Your job is live, but a photo was not added: ${error.message}`; }
+  await visit('job/' + job.id, note);
+ },
+ async editJob(f) { await ok(db.from('jobs').update({...jobFields(f), updated_at:new Date().toISOString()}).eq('id', f.id).select('id').single()); closeModal(); await draw(); say('Your job was updated.'); },
+ async addPhotos(f, form) {
+  const files = picked(form), have = (await ok(db.storage.from('job-photos').list(f.id))).length;
+  if (files.length + have > MAX_PHOTOS) throw new Error(`A job can have ${MAX_PHOTOS} photos. You can add ${Math.max(0, MAX_PHOTOS - have)} more.`);
+  await upload('job-photos', f.id, files); closeModal(); await draw();
+ },
+ async quote(f) { await rpc('submit_quote', {p_job:f.job, p_amount_cents:Math.round(Number(f.amount) * 100), p_message:f.message}); await draw(); say('Your quote was sent.'); },
+ async acceptJob(f) { await rpc('respond_to_booking', {p_booking:f.id, p_accept:true, p_date:f.date}); closeModal(); await draw(); say('Job accepted.'); },
+ async cancelBooking(f) { await rpc('cancel_booking', {p_booking:f.id, p_reason_code:f.reason, p_note:f.note}); closeModal(); await draw(); say('The booking was cancelled.'); },
+ async dispute(f) { await rpc('open_dispute', {p_booking:f.id, p_reason:f.reason}); closeModal(); await draw(); say('Your report was sent to TaskMate.'); },
+ async review(f) { await ok(db.from('reviews').insert({job_id:f.job, reviewer_id:user.id, reviewee_id:f.worker, rating:Number(f.rating), comment:f.comment.trim() || null})); closeModal(); await draw(); say('Thanks for your review.'); },
+ async profile(f) {
+  const text = v => v?.trim() || null;
+  const changes = {display_name:f.display_name.trim(), phone:text(f.phone), suburb:text(f.suburb), state:f.state, role:f.role};
+  if (!changes.display_name) throw new Error('Please enter your name.');
+  if ('bio' in f) {
+   const abn = f.abn.replace(/\s/g, '');
+   if (abn && !/^\d{11}$/.test(abn)) throw new Error('An ABN has 11 digits.');
+   Object.assign(changes, {headline:text(f.headline), bio:text(f.bio), skills:list(f.skills), service_areas:list(f.service_areas), abn:abn || null, business_name:text(f.business_name), website:text(f.website)});
+  }
+  await saveProfile(changes); await draw(); say('Your profile was saved.');
+ }
+};
+listen(actions, forms);
+
+let typing;
+document.addEventListener('input', event => {
+ if (event.target.id === 'amount') showQuoteNet();
+ const name = event.target.dataset.filter;
+ if (!name) return;
+ filters[name] = event.target.value.trim();
+ clearTimeout(typing);
+ typing = setTimeout(() => (name.startsWith('w') ? drawWorkers() : drawJobs()).catch(e => say(e.message, 'error')), 300);
+});
+document.addEventListener('change', async event => {
+ const kind = event.target.dataset.upload, files = [...(event.target.files ?? [])];
+ if (!kind || !files.length) return;
+ event.target.disabled = true; say('Uploading…');
+ try {
+  if (kind === 'avatar') await saveProfile({avatar_path:(await upload('worker-media', user.id, files.slice(0, 1)))[0]});
+  else {
+   if (files.length + profile.portfolio_paths.length > 12) throw new Error('You can have up to 12 portfolio photos.');
+   await saveProfile({portfolio_paths:[...profile.portfolio_paths, ...await upload('worker-media', user.id, files)]});
+  }
+  await draw(); say('Photo saved.');
+ } catch (error) { say(error.message, 'error'); event.target.disabled = false; event.target.value = ''; }
+});
+
+// ---------------------------------------------------------------- start
+async function draw() {
+ const [page, id] = location.hash.slice(1).split('/');
+ const name = Object.hasOwn(pages, page) ? page : 'browse', scroll = scrollY;
+ drawFrame(name);
+ // Each draw gets its own element, so a slow page can never overwrite a newer one.
+ const view = document.createElement('div');
+ view.id = 'view'; view.className = 'single'; view.innerHTML = '<p class="muted">Loading…</p>';
+ $('view').replaceWith(view);
+ try { await pages[name](view, id); } catch (error) {
+  view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`;
+ }
+ scrollTo(0, scroll);
+}
+
+// Moves to another page and shows a message once it has loaded.
+let arriving = '';
+async function visit(page, message) {
+ if (location.hash === '#' + page) { await draw(); return say(message); }
+ arriving = message; location.hash = page;
+}
+window.addEventListener('hashchange', async () => { closeModal(); say(arriving); arriving = ''; await draw(); scrollTo(0, 0); });
+
+/** After checkout, wait for Stripe's confirmed message. Coming back here never activates anything itself. */
+async function afterCheckout() {
+ const query = new URLSearchParams(location.search);
+ const [membership, payment] = [query.get('membership'), query.get('payment')];
+ if (!location.search) return;
+ history.replaceState(null, '', location.pathname + location.hash);
+ if (membership === 'cancelled' || payment === 'cancelled') return say('Checkout was closed. You have not been charged.');
+ if (membership !== 'success' && payment !== 'success') return;
+ say('Thanks. Waiting for Stripe to confirm your payment…');
+ for (let i = 0; i < 15 && user; i++) {
+  const done = membership ? (await rpc('worker_dashboard')).professional
+   : (await rpc('my_bookings')).filter(b => b.role === 'customer' && b.stage === 'completed').every(b => b.payment?.status !== 'pending');
+  if (done) { await draw(); return say(membership ? 'Payment confirmed. Welcome to TaskMate Professional!' : 'Payment confirmed. Thank you!'); }
+  await new Promise(r => setTimeout(r, 2000));
+ }
+ say('Stripe has not confirmed your payment yet. This page updates once it does, so please check back soon.', 'warn');
+}
+
+let recovering = false;
+db?.auth.onAuthStateChange(event => {
+ if (event === 'PASSWORD_RECOVERY') {
+  recovering = true;
+  setTimeout(() => openModal(`<h2>Choose a new password</h2><form data-form="newPassword"><label for="newpass">New password</label><input id="newpass" name="password" type="password" required minlength="8" autocomplete="new-password">${formEnd('Save password')}</form>`));
+ }
+ if (event === 'SIGNED_OUT' && user) setTimeout(async () => { await loadAccount(); await draw(); });
+});
+await loadAccount();
+// Clear sign-in details that an email link leaves in the address.
+if (/access_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname);
+await draw();
+if (linkError && !recovering) openModal(`<h2>That link did not work</h2><div class="error">${esc(linkError)}</div><p>Links can be used once and expire. Log in, or ask for a new one.</p>`);
+if (db) {
+ rpc('payments_are_live').then(live => $('testmode').classList.toggle('hidden', live !== false)).catch(() => {});
+ afterCheckout().catch(error => say(error.message, 'error'));
+}

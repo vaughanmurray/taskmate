@@ -1,63 +1,37 @@
-# TaskMate MVP — Build 1.0
+# TaskMate
 
-A small, browser-run marketplace prototype for validating the TaskMate user experience.
+An Australian local job marketplace. Customers post jobs, workers quote, and the customer pays online once the work is confirmed.
 
-## Run it
+## How it is built
 
-1. Extract the ZIP.
-2. Open `index.html` in a modern browser.
-3. Try Browse jobs, Post a job, and My demo jobs.
-4. Demo jobs are stored in that browser's localStorage only.
+| Part | Where |
+|---|---|
+| Website | `public/` (plain HTML, CSS and JavaScript, no build step) |
+| Terms, privacy, refunds, contact | `public/terms.html`, `privacy.html`, `refunds.html`, `contact.html` |
+| Admin dashboard | `public/admin.html` (only accounts listed in `admin_users` can use it) |
+| Payments and memberships | `netlify/functions/` and `netlify/lib/` |
+| Accounts, data and photos | Supabase. Changes are in `supabase/migrations/` |
 
-No installation, paid service, login, server, or API key is required for this prototype.
+`schema.sql` is the first draft of the database and is out of date. Use `supabase/migrations/`.
+`supabase/needs-approval/` holds changes that have not been run.
+`supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 
-## Included
+When the terms change, update the date at the top of `terms.html` and `TERMS_VERSION` in `app.js`.
+When the TaskMate business name is registered, remove the "pending" wording from the four pages and the footer in `index.html`.
 
-- Responsive TaskMate marketplace landing page.
-- Sample job listings and category/area filters.
-- Job posting form with browser-local persistence.
-- Demo quote interaction.
-- Supabase SQL schema draft for profiles, jobs, quotes and reviews.
+## Rules
 
-## Not included / not production-ready
+- **Tiers:** Bronze 18%, Silver 16%, Gold 14%, Platinum 11.9%. Workers need both the 30-day earnings and the completion rate.
+- **Earnings that count:** completed jobs paid through TaskMate, minus refunds. Disputed and fraudulent payments do not count.
+- **Completion rate:** finished jobs against finished jobs plus jobs the worker cancelled or left overdue. Customer cancellations do not count against the worker.
+- **Dropping a tier:** a worker who falls below their tier has 30 days to recover.
+- **TaskMate Professional – Gold:** $179 a month or $1,790 a year. The lowest rate that applies is used. Rates are never added.
+- **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission.
 
-- Real customer or worker accounts.
-- Cross-device or shared job listings.
-- Live messaging or notifications.
-- Identity, licence or police checks.
-- Payment processing, escrow or payouts.
-- Production security policies and moderation.
+## Settings
 
-Do not accept real jobs or money through this prototype.
+Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
 
-## Recommended production architecture
+## Test and live payments
 
-- Web: Next.js + TypeScript.
-- Mobile: Expo / React Native (reuse TypeScript domain logic).
-- Backend: Supabase Auth, Postgres, Storage and Realtime.
-- Payments: evaluate Stripe Connect for Australian marketplace use; confirm account eligibility, fees, connected-account onboarding, refunds, disputes and payout obligations before implementation.
-- Hosting: Vercel for web; Supabase for backend.
-- Source ownership: create repositories in an account controlled by the business owner; enable MFA; retain local backups; never share secret keys.
-
-## Suggested implementation order
-
-1. Register domain and create private GitHub repository owned by the business.
-2. Create Supabase development project and configure Auth.
-3. Implement profile onboarding and database policies.
-4. Implement jobs, image upload, search and location filters.
-5. Implement quotes, assignment and job lifecycle.
-6. Implement messaging and notifications.
-7. Add payment provider only after its Australian marketplace model and legal treatment are checked.
-8. Add reviews, admin/moderation tools, audit logs and support workflows.
-9. Security test, accessibility test and closed pilot in Ipswich/Brisbane.
-10. Prepare web launch, then app-store releases.
-
-## Ownership checklist
-
-- Domain registered in owner's legal/business name.
-- GitHub organization/repository controlled by owner.
-- Supabase, hosting, email and payment-provider accounts controlled by owner.
-- MFA and recovery codes secured.
-- Written IP assignment from any contractor.
-- Secrets stored in environment variables, never committed to Git.
-- Privacy policy, terms, cancellation/refund rules and support process reviewed before public launch.
+Live Stripe keys are refused unless `STRIPE_LIVE_APPROVED` is `true`. After switching keys, an administrator must also change the payment mode in Admin > Settings. Test and live records are kept apart.

@@ -1,0 +1,129 @@
+import type Stripe from 'stripe'
+import type { SupabaseClient, User } from '@supabase/supabase-js'
+import { run } from './server.mts'
+
+export type Interval = 'month' | 'year'
+
+export const PRODUCT_NAME = 'TaskMate Professional – Gold'
+const PRODUCT_TAG = 'professional_gold'
+export const PLANS: Record<Interval, { lookupKey: string; amount: number }> = {
+  month: { lookupKey: 'taskmate_professional_gold_month', amount: 17900 },
+  year: { lookupKey: 'taskmate_professional_gold_year', amount: 179000 },
+}
+
+/** Subscriptions in these states can still charge the worker, so a second one is refused. */
+const OPEN_STATES = ['active', 'trialing', 'past_due', 'unpaid', 'paused']
+
+export const isProfessional = (metadata: Stripe.Metadata | null | undefined) => metadata?.taskmate === PRODUCT_TAG
+
+/** Finds the price in Stripe and only creates what is missing, so nothing is duplicated. */
+export async function findOrCreatePrice(stripe: Stripe, interval: Interval): Promise<string> {
+  const plan = PLANS[interval]
+  const { data } = await stripe.prices.list({ lookup_keys: [plan.lookupKey], active: true, limit: 1 })
+  const price = data[0]
+  if (price) {
+    if (price.unit_amount !== plan.amount || price.currency !== 'aud' || price.recurring?.interval !== interval || price.recurring.interval_count !== 1) {
+      throw new Error(`Stripe price ${price.id} does not match the ${interval} plan`)
+    }
+    return price.id
+  }
+
+  const products = await stripe.products.list({ active: true, limit: 100 })
+  const product =
+    products.data.find((p) => isProfessional(p.metadata)) ??
+    (await stripe.products.create(
+      {
+        name: PRODUCT_NAME,
+        description: 'Optional membership: Gold status, Professional badge, featured listing and 14% commission.',
+        metadata: { taskmate: PRODUCT_TAG },
+      },
+      { idempotencyKey: 'taskmate-professional-gold-product' },
+    ))
+  const created = await stripe.prices.create(
+    {
+      product: product.id,
+      currency: 'aud',
+      unit_amount: plan.amount,
+      recurring: { interval },
+      lookup_key: plan.lookupKey,
+      nickname: interval === 'month' ? 'Monthly' : 'Annual',
+      metadata: { taskmate: PRODUCT_TAG },
+    },
+    { idempotencyKey: `${plan.lookupKey}-price-${plan.amount}` },
+  )
+  return created.id
+}
+
+export async function findOrCreateCustomer(
+  stripe: Stripe, db: SupabaseClient, user: User, name: string, livemode: boolean,
+): Promise<string> {
+  const saved = await run(
+    db.from('stripe_customers').select('stripe_customer_id').eq('user_id', user.id).eq('livemode', livemode).maybeSingle(),
+  )
+  if (saved) return saved.stripe_customer_id
+  const customer = await stripe.customers.create(
+    { email: user.email, name, metadata: { taskmate_user_id: user.id } },
+    { idempotencyKey: `taskmate-customer-${user.id}` },
+  )
+  await run(db.from('stripe_customers').upsert({ user_id: user.id, stripe_customer_id: customer.id, livemode }))
+  return customer.id
+}
+
+export async function findOpenSubscription(stripe: Stripe, customer: string) {
+  const { data } = await stripe.subscriptions.list({ customer, status: 'all', limit: 20 })
+  return data.find((s) => isProfessional(s.metadata) && OPEN_STATES.includes(s.status))
+}
+
+const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString() : null)
+
+/** Copies the current state from Stripe. This never grants benefits: only a paid invoice does. */
+export async function saveSubscription(db: SupabaseClient, sub: Stripe.Subscription) {
+  const item = sub.items.data[0]
+  await run(
+    db.rpc('svc_sync_subscription', {
+      p_user: sub.metadata.user_id,
+      p_subscription: sub.id,
+      p_customer: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
+      p_interval: item.price.recurring?.interval,
+      p_status: sub.status,
+      p_start: date(item.current_period_start),
+      p_end: date(item.current_period_end),
+      p_cancel_at_end: sub.cancel_at_period_end || Boolean(sub.cancel_at && sub.cancel_at <= item.current_period_end),
+      p_canceled: date(sub.canceled_at),
+      p_ended: date(sub.ended_at),
+      p_livemode: sub.livemode,
+    }),
+  )
+}
+
+export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: Stripe.Invoice, paid: boolean) {
+  const ref = invoice.parent?.subscription_details?.subscription
+  if (!ref || !invoice.id) return
+  const sub = await stripe.subscriptions.retrieve(typeof ref === 'string' ? ref : ref.id)
+  if (!isProfessional(sub.metadata)) return
+  await saveSubscription(db, sub)
+
+  const payments = await stripe.invoicePayments.list({ invoice: invoice.id, limit: 10 })
+  const chosen = payments.data.find((p) => p.status === 'paid') ?? payments.data[0]
+  const intent = chosen?.payment.payment_intent
+  const intentId = typeof intent === 'string' ? intent : intent?.id
+  let failure: string | null = null
+  if (!paid && intentId) {
+    failure = (await stripe.paymentIntents.retrieve(intentId)).last_payment_error?.message ?? 'The payment did not go through.'
+  }
+  const periods = invoice.lines.data.map((line) => line.period)
+  await run(
+    db.rpc('svc_membership_invoice', {
+      p_subscription: sub.id,
+      p_invoice: invoice.id,
+      p_paid: paid,
+      p_amount: paid ? invoice.amount_paid : invoice.amount_due,
+      p_intent: intentId ?? null,
+      p_start: date(Math.min(...periods.map((p) => p.start))),
+      p_end: date(Math.max(...periods.map((p) => p.end))),
+      p_renewal: invoice.billing_reason === 'subscription_cycle',
+      p_failure: failure,
+      p_url: invoice.hosted_invoice_url ?? null,
+    }),
+  )
+}

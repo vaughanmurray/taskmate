@@ -1,0 +1,160 @@
+// The database and the server check administrator access on every request.
+// This page only displays what they return.
+import { $, api, closeModal, day, db, esc, formEnd, listen, money, openModal, percent, rpc, say } from './lib.js';
+
+const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['bookings','Bookings'],['disputes','Disputes'],
+ ['payments','Job payments'],['memberships','Memberships'],['membership_payments','Membership payments'],['settings','Settings'],['log','Activity log']];
+let search = '';
+
+const tag = (text, kind = '') => `<span class="tag ${kind}">${esc(text)}</span>`;
+const words = text => { const t = String(text ?? '').replaceAll('_', ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
+const mode = row => row.livemode === false ? ' ' + tag('Test', 'grey') : '';
+const button = (action, label, row, kind = 'secondary', extra = '') => `<button class="btn small ${kind}" data-action="${action}" data-id="${esc(row.id)}" ${extra}>${label}</button>`;
+const stat = (label, value, note = '') => `<div class="box"><div class="muted">${label}</div><div class="big">${value}</div>${note ? `<div class="meta">${note}</div>` : ''}</div>`;
+
+function table(columns, rows) {
+ if (!rows.length) return '<div class="empty">Nothing to show.</div>';
+ return `<div class="tablewrap"><table><thead><tr>${columns.map(c => `<th class="${c[2] || ''}">${c[0]}</th>`).join('')}</tr></thead>
+  <tbody>${rows.map(r => `<tr>${columns.map(c => `<td class="${c[2] || ''}">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+const LISTS = {
+ accounts:[
+  ['Name', r => `${esc(r.display_name)}<div class="meta">${esc(r.email)}</div>`], ['Type', r => ({customer:'Customer',worker:'Worker',both:'Customer and worker'})[r.role]],
+  ['Phone', r => esc(r.phone || '–')], ['Suburb', r => esc(r.suburb || '–')], ['Joined', r => day(r.created_at)],
+  ['Status', r => r.suspended_at ? tag('Suspended', 'red') : r.confirmed ? tag('Active', 'green') : tag('Email not confirmed', 'grey')],
+  ['', r => button('askSuspend', r.suspended_at ? 'Restore' : 'Suspend', r, r.suspended_at ? 'secondary' : 'danger', `data-on="${r.suspended_at ? '' : '1'}" data-name="${esc(r.display_name)}"`)]
+ ],
+ workers:[
+  ['Worker', r => `${esc(r.display_name)}${r.professional ? '<br>' + tag('★ Professional Gold', 'gold') : ''}`],
+  ['Tier', r => `${esc(r.tier)}${r.grace_ends_at ? `<div class="meta">Grace until ${day(r.grace_ends_at)}</div>` : ''}`], ['Commission', r => percent(r.commission_bps), 'num'],
+  ['30-day earnings', r => money(r.earnings_cents), 'num'], ['Completion', r => `${percent(r.completion_bps)}<div class="meta">${r.completed_count} of ${r.eligible_count}</div>`, 'num'],
+  ['Payouts', r => r.payouts_enabled ? tag('Ready', 'green') : tag('Not set up', 'grey')]
+ ],
+ bookings:[
+  ['Job', r => esc(r.title)], ['Customer', r => esc(r.customer)], ['Worker', r => esc(r.worker)], ['Price', r => money(r.agreed_amount_cents), 'num'], ['Date', r => day(r.booking_date)],
+  ['Stage', r => `${words(r.stage)}${r.cancel_reason ? `<div class="meta">By ${esc(r.cancelled_by)}: ${esc(words(r.cancel_reason))}</div>` : ''}`],
+  ['Completion rate', r => ({completed:'Counts as completed',worker_fault:'Counts against worker',excluded:'Not counted'})[r.outcome] || '–'],
+  ['', r => r.stage === 'cancelled' ? button('askOutcome', 'Change', r, 'secondary', `data-outcome="${esc(r.outcome)}"`) : '']
+ ],
+ disputes:[
+  ['Job', r => `${esc(r.title)}<div class="meta">${money(r.agreed_amount_cents)} · Payment ${esc(r.payment_status || 'not started')}</div>`],
+  ['People', r => `${esc(r.customer)} (customer)<br>${esc(r.worker)} (worker)`], ['Report', r => `<div class="pre">${esc(r.reason)}</div><div class="meta">From the ${esc(r.opened_by)}, ${day(r.created_at)}</div>`],
+  ['Status', r => r.status === 'open' ? tag('Open', 'red') : `${tag('Resolved', 'green')}<div class="meta">${({completed:'Job completed',worker_fault:'Worker at fault',excluded:'No fault'})[r.resolution]}${r.resolution_note ? ': ' + esc(r.resolution_note) : ''}</div>`],
+  ['', r => r.status === 'open' ? button('askResolve', 'Resolve', r, '') : '']
+ ],
+ payments:[
+  ['Date', r => day(r.transaction_date) + mode(r)],
+  ['Job', r => `${esc(r.title)}<details><summary>IDs</summary><div class="meta">Job ${esc(r.job_id)}<br>Customer ${esc(r.customer_id)}<br>Worker ${esc(r.worker_id)}<br>Stripe ${esc(r.stripe_payment_intent_id || '–')}</div></details>`],
+  ['People', r => `${esc(r.customer)} →<br>${esc(r.worker)}`], ['Amount', r => money(r.amount_cents), 'num'],
+  ['Commission', r => `${money(r.commission_cents)}<div class="meta">${percent(r.commission_rate_bps)}</div>`, 'num'], ['GST', r => money(r.gst_cents), 'num'],
+  ['Worker net', r => money(r.worker_payout_cents), 'num'], ['Stripe fee', r => money(r.stripe_fee_cents), 'num'],
+  ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : 'grey')}${r.refund_status !== 'none' ? tag(r.refund_status === 'partial' ? 'Part refunded' : 'Refunded', 'red') : ''}${r.is_fraudulent ? tag('Fraud', 'red') : ''}${r.charge_disputed ? tag('Card dispute', 'red') : ''}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
+  ['', r => (r.status === 'paid' && r.refund_status !== 'refunded' ? button('askRefund', 'Refund', r, 'danger', `data-amount="${money(r.amount_cents - r.refunded_cents)}"`) : '') + button('askFraud', r.is_fraudulent ? 'Clear fraud flag' : 'Flag as fraud', r, 'secondary', `data-on="${r.is_fraudulent ? '' : '1'}"`)]
+ ],
+ memberships:[
+  ['Member', r => `${esc(r.display_name)}<div class="meta">${esc(r.email)}</div>`], ['Plan', r => (r.plan_interval === 'year' ? 'Annual' : 'Monthly') + mode(r)], ['Status', r => words(r.status)],
+  ['Benefits', r => r.benefits_active ? tag('Active', 'green') : tag('Off', 'grey')], ['Paid until', r => day(r.paid_until) || '–'],
+  ['Next', r => r.status === 'canceled' ? `Ended ${day(r.canceled_at)}` : r.cancel_at_period_end ? 'Ends, no renewal' : `Renews ${day(r.current_period_end)}`],
+  ['', r => r.status !== 'canceled' && !r.cancel_at_period_end ? button('askEndMembership', 'Stop renewal', r, 'danger') : '']
+ ],
+ membership_payments:[
+  ['Date', r => day(r.paid_at || r.created_at) + mode(r)], ['Member', r => esc(r.display_name)], ['Plan', r => r.plan_interval === 'year' ? 'Annual' : 'Monthly'], ['Type', r => r.is_renewal ? 'Renewal' : 'First payment'],
+  ['Amount', r => money(r.amount_cents), 'num'], ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : 'red')}${r.refunded_cents ? `<div class="meta">${money(r.refunded_cents)} refunded</div>` : ''}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
+  ['Covers until', r => day(r.period_end)], ['Stripe invoice', r => esc(r.stripe_invoice_id)]
+ ],
+ log:[
+  ['When', r => new Date(r.created_at).toLocaleString('en-AU')], ['Administrator', r => esc(r.admin)], ['Action', r => words(r.action)], ['Details', r => esc(Object.entries(r.details).filter(([, v]) => v !== null && v !== '').map(([k, v]) => `${words(k)}: ${v}`).join(', '))], ['Record', r => `<span class="meta">${esc(r.target_id)}</span>`]
+ ]
+};
+
+async function overview(view) {
+ const o = await rpc('admin_overview');
+ view.innerHTML = `${o.settings.stripe_livemode ? '' : '<div class="warn">Money figures below are Stripe <strong>test</strong> payments. No real money has been taken.</div>'}
+  <h2>People</h2><div class="grid4">${stat('Customers', o.customers)}${stat('Workers', o.workers)}${stat('Active workers', o.active_workers, 'Quoted or booked in 30 days')}${stat('Professional Gold', o.professional_members)}</div>
+  <h2>Revenue</h2><div class="grid4">${stat('Membership revenue', money(o.membership_revenue_cents), 'After refunds')}${stat('Commission revenue', money(o.commission_revenue_cents), o.commission_gst_cents ? `Plus ${money(o.commission_gst_cents)} GST collected` : 'After refunds, before Stripe fees')}${stat('Refunds', money(o.refund_cents), `${o.refund_count} payment${o.refund_count === 1 ? '' : 's'}`)}${stat('Failed payments', o.failed_payments, 'Not yet paid')}</div>
+  <h2>Jobs</h2><div class="grid4">${stat('Open', o.open_jobs)}${stat('Completed', o.completed_jobs)}${stat('Cancelled', o.cancelled_jobs)}${stat('Open disputes', o.open_disputes)}</div>
+  <h2>Memberships</h2><div class="grid3">${stat('Renewals due', o.renewals_due_30d, 'Next 30 days')}${stat('Renewals paid', o.renewals_paid_30d, 'Last 30 days')}${stat('Cancellations', o.membership_cancellations, 'Ended or not renewing')}</div>
+  <h2>Achievement tiers</h2><div class="grid4">${o.tiers.map(t => stat(esc(t.name), t.workers, `${percent(t.commission_bps)} commission`)).join('')}</div>`;
+}
+
+async function settings(view) {
+ const {settings:s} = await rpc('admin_overview');
+ view.innerHTML = `<div class="panel"><h2>GST on commission</h2><p>Commission percentages do not include GST. When this is on, GST is added on top of the commission for jobs completed from then on. Turn it on only once TaskMate is registered for GST.</p>
+   <form data-form="gst"><label class="check"><input type="checkbox" name="enabled" ${s.gst_enabled ? 'checked' : ''}> TaskMate is registered for GST</label><br>
+   <label for="gstrate">GST rate (%)</label><input id="gstrate" name="rate" type="number" min="0" max="30" step="0.1" required value="${s.gst_rate_bps / 100}" style="max-width:140px">${formEnd('Save')}</form></div>
+  <div class="panel"><h2>Stripe</h2><div id="stripe"><p class="muted">Checking Stripe…</p></div></div>`;
+ let html;
+ try {
+  const x = await api('admin/payments/status');
+  const line = (good, text) => `<li>${good ? '✅' : '⚠️'} ${text}</li>`;
+  html = `<ul style="list-style:none;padding:0">
+   ${line(true, x.livemode ? '<strong>Live mode</strong>: real cards are charged.' : '<strong>Test mode</strong>: no real money is taken.')}
+   ${line(x.chargesEnabled, x.chargesEnabled ? 'Stripe has approved this account to take payments.' : 'Stripe has not approved this account for live payments. Finish your business details in Stripe.')}
+   ${line(x.payoutsEnabled, x.payoutsEnabled ? 'Payouts to your bank are on.' : 'Payouts to your bank are not on yet.')}
+   ${line(x.prices.length === 2, x.prices.length === 2 ? 'Professional Gold prices: ' + x.prices.map(p => `${money(p.amount)} per ${p.interval}`).join(' and ') + '.' : 'Professional Gold prices are created automatically at the first checkout.')}
+   ${line(x.webhookUrl && !x.webhookMissing.length, !x.webhookUrl ? 'No webhook found in Stripe.' : x.webhookMissing.length ? `The webhook is missing these events: ${x.webhookMissing.map(esc).join(', ')}.` : `Webhook set up: ${esc(x.webhookUrl)}`)}
+   ${line(x.webhookSecretSet, x.webhookSecretSet ? 'Webhook signing secret is set.' : 'Webhook signing secret is missing.')}
+   ${x.otherProducts.length ? line(false, `Other active Stripe products, not used by TaskMate: ${x.otherProducts.map(esc).join(', ')}. Archive them in Stripe.`) : ''}</ul>
+   ${x.livemode !== x.recordsLivemode ? `<div class="warn">Stripe is in ${x.livemode ? 'live' : 'test'} mode but TaskMate is counting ${x.recordsLivemode ? 'live' : 'test'} records, so payments are paused.</div><button class="btn" data-action="askMode" data-live="${x.livemode ? '1' : ''}">Switch TaskMate to ${x.livemode ? 'live' : 'test'} records</button>` : ''}`;
+ } catch (error) { html = `<div class="error">${esc(error.message)}</div>`; }
+ if ($('stripe')) $('stripe').innerHTML = html;
+}
+
+async function draw() {
+ const page = TABS.some(t => t[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+ $('tabs').innerHTML = TABS.map(([id, name]) => `<a class="tab${id === page ? ' active' : ''}" style="text-decoration:none" href="#${id}">${name}</a>`).join('');
+ const view = document.createElement('div'); view.id = 'view'; view.className = 'single'; view.innerHTML = '<p class="muted">Loading…</p>';
+ $('view').replaceWith(view);
+ try {
+  if (page === 'overview') return await overview(view);
+  if (page === 'settings') return await settings(view);
+  view.innerHTML = `<div class="panel"><h2>${TABS.find(t => t[0] === page)[1]}</h2>${page === 'log' ? '' : `<label for="find">Search</label><input id="find" value="${esc(search)}" placeholder="Name, email or job">`}<div id="list"><p class="muted">Loading…</p></div></div>`;
+  await drawList(page);
+ } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`; }
+}
+async function drawList(page) {
+ const rows = await rpc('admin_list', {p_kind:page, p_search:search});
+ if ($('list') && (location.hash.slice(1) === page)) $('list').innerHTML = table(LISTS[page], rows) + (rows.length === 200 ? '<p class="muted">Showing the first 200. Search to narrow this down.</p>' : '');
+}
+
+const form = (name, id, body, label, extra = '') => `<form data-form="${name}"><input type="hidden" name="id" value="${esc(id)}">${extra}${body}<label for="note">Note for the record</label><textarea id="note" name="note" rows="3" required maxlength="500"></textarea>${formEnd(label)}</form>`;
+const on = d => `<input type="hidden" name="on" value="${d.on}">`;
+const done = async text => { closeModal(); await draw(); say(text); };
+
+listen({
+ closeModal,
+ askSuspend: d => openModal(`<h2>${d.on ? 'Suspend' : 'Restore'} ${esc(d.name)}</h2><p>${d.on ? 'They cannot post, quote, book or buy while suspended. Nothing is deleted.' : 'They can use TaskMate again.'}</p>${form('suspend', d.id, '', d.on ? 'Suspend account' : 'Restore account', on(d))}`),
+ askResolve: d => openModal(`<h2>Resolve dispute</h2>${form('resolve', d.id, `<label for="how">Decision</label><select id="how" name="how"><option value="completed">The job was completed. The customer pays.</option><option value="worker_fault">The worker is at fault. Counts against them.</option><option value="excluded">No one is at fault. Cancel without counting it.</option></select><p class="muted">If the customer has already paid and should get money back, refund the payment under Job payments as well.</p>`, 'Resolve')}`),
+ askOutcome: d => openModal(`<h2>Change how this counts</h2>${form('outcome', d.id, `<label for="how">Completion rate</label><select id="how" name="how"><option value="excluded"${d.outcome === 'excluded' ? ' selected' : ''}>Not counted</option><option value="worker_fault"${d.outcome === 'worker_fault' ? ' selected' : ''}>Counts against the worker</option></select>`, 'Save')}`),
+ askFraud: d => openModal(`<h2>${d.on ? 'Flag as fraud' : 'Clear fraud flag'}</h2><p>${d.on ? 'This payment stops counting towards the worker’s tier straight away, with no grace period.' : 'This payment counts towards the worker’s tier again.'}</p>${form('fraud', d.id, '', 'Save', on(d))}`),
+ askRefund: d => openModal(`<h2>Refund ${esc(d.amount)}?</h2><p>The customer gets all of it back. The worker’s share and TaskMate’s commission are both reversed. This cannot be undone.</p><div class="formerror"></div><button class="btn danger" data-action="refund" data-id="${esc(d.id)}">Refund customer</button>`),
+ refund: async d => { await api('admin/payments/refund-job', {paymentId:d.id}); await done('Refund sent to Stripe. This list updates when Stripe confirms it.'); },
+ askEndMembership: d => openModal(`<h2>Stop this membership renewing?</h2><p>The member keeps their benefits until the end of the time they paid for.</p><div class="formerror"></div><button class="btn danger" data-action="endMembership" data-id="${esc(d.id)}">Stop renewal</button>`),
+ endMembership: async d => { await api('admin/payments/cancel-membership', {subscriptionId:d.id}); await done('Stripe will not renew this membership. This list updates when Stripe confirms it.'); },
+ askMode: d => openModal(`<h2>Switch to ${d.live ? 'live' : 'test'} records?</h2><p>Dashboards, tiers and memberships will count only ${d.live ? 'live' : 'test'} payments.</p><div class="formerror"></div><button class="btn" data-action="switchMode">Switch</button>`),
+ switchMode: async () => { await api('admin/payments/use-current-mode'); await done('Payment mode updated.'); }
+}, {
+ gst: async f => { await rpc('admin_update_gst', {p_enabled:Boolean(f.enabled), p_rate_bps:Math.round(Number(f.rate) * 100)}); await done('GST settings saved.'); },
+ suspend: async f => { await rpc('admin_set_suspended', {p_user:f.id, p_suspended:Boolean(f.on), p_note:f.note}); await done('Account updated.'); },
+ resolve: async f => { await rpc('admin_resolve_dispute', {p_dispute:f.id, p_resolution:f.how, p_note:f.note}); await done('Dispute resolved.'); },
+ outcome: async f => { await rpc('admin_set_cancellation_outcome', {p_booking:f.id, p_outcome:f.how, p_note:f.note}); await done('Booking updated.'); },
+ fraud: async f => { await rpc('admin_flag_payment', {p_payment:f.id, p_fraud:Boolean(f.on), p_note:f.note}); await done('Payment updated.'); }
+});
+
+let typing;
+document.addEventListener('input', event => {
+ if (event.target.id !== 'find') return;
+ search = event.target.value.trim(); clearTimeout(typing);
+ typing = setTimeout(() => drawList(location.hash.slice(1)).catch(e => say(e.message, 'error')), 300);
+});
+window.addEventListener('hashchange', () => { search = ''; say(''); closeModal(); draw(); });
+
+const {data} = db ? await db.auth.getSession() : {data:{}};
+let allowed = false;
+try { allowed = Boolean(data.session) && await rpc('am_i_admin'); } catch { /* shown below */ }
+if (allowed) await draw();
+else {
+ $('tabs').remove();
+ $('view').innerHTML = `<br><div class="panel"><h2>Administrators only</h2><p>${data.session ? 'This account does not have administrator access.' : 'Log in on the main site with an administrator account, then open this page again.'}</p><a class="btn" href="/#browse">Go to TaskMate</a></div>`;
+}
