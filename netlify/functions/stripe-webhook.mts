@@ -1,34 +1,56 @@
 import type { Config } from '@netlify/functions'
-import type Stripe from 'stripe'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import Stripe from 'stripe'
 import { database, run, stripeClient } from '../lib/server.mts'
 import { isProfessional, saveInvoice, saveSubscription } from '../lib/membership.mts'
 
 const id = (ref: string | { id: string } | null | undefined) => (typeof ref === 'string' ? ref : ref?.id)
 
+/** A problem that sending the event again cannot fix. It is kept in stripe_events for an administrator to look at. */
+class NotRecorded extends Error {}
+
+/** Returns everything to the customer: the worker's share and TaskMate's commission. Safe to repeat. */
+async function returnMoney(stripe: Stripe, intentId: string, key: string, reason?: 'duplicate') {
+  try {
+    await stripe.refunds.create(
+      { payment_intent: intentId, reason, reverse_transfer: true, refund_application_fee: true },
+      { idempotencyKey: key },
+    )
+  } catch (error) {
+    if (!(error instanceof Stripe.errors.StripeError && error.code === 'charge_already_refunded')) throw error
+  }
+}
+
 async function jobPaid(stripe: Stripe, db: SupabaseClient, session: Stripe.Checkout.Session) {
   const intentId = id(session.payment_intent)
   if (!intentId || session.payment_status !== 'paid' || session.currency !== 'aud') return
+  const paymentId = session.metadata!.payment_id
+  const payment = await run(db.from('payments').select('status').eq('id', paymentId).maybeSingle())
+  // The payment record is always made before the checkout, so a missing one will never turn up later.
+  if (!payment) throw new NotRecorded(`Job payment ${paymentId} was not recorded: unknown`)
+  // The job was cancelled while the customer still had the checkout open. They must not pay for it.
+  if (payment.status === 'cancelled') await returnMoney(stripe, intentId, `taskmate-cancelled-${intentId}`)
+
   const intent = await stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge.balance_transaction'] })
   const charge = intent.latest_charge as Stripe.Charge | null
   const fee = (charge?.balance_transaction as Stripe.BalanceTransaction | null)?.fee ?? 0
   const result = await run(
     db.rpc('svc_mark_job_paid', {
-      p_payment: session.metadata!.payment_id, p_intent: intentId, p_charge: charge?.id ?? null,
+      p_payment: paymentId, p_intent: intentId, p_charge: charge?.id ?? null,
       p_amount: session.amount_total, p_fee: fee, p_livemode: session.livemode,
     }),
   )
   if (result === 'duplicate') {
-    await stripe.refunds.create(
-      { payment_intent: intentId, reason: 'duplicate', reverse_transfer: true, refund_application_fee: true },
-      { idempotencyKey: `taskmate-duplicate-${intentId}` },
-    )
+    await returnMoney(stripe, intentId, `taskmate-duplicate-${intentId}`, 'duplicate')
   } else if (result !== 'paid' && result !== 'already') {
-    throw new Error(`Job payment ${session.metadata!.payment_id} was not recorded: ${result}`)
+    throw new NotRecorded(`Job payment ${paymentId} was not recorded: ${result}`)
   } else {
     await catchUp(stripe, db, intentId)
   }
 }
+
+/** An open or lost card dispute. The payment does not count towards the worker's tier. */
+const isAgainstWorker = (dispute: Stripe.Dispute) => !['won', 'warning_closed', 'prevented'].includes(dispute.status)
 
 /**
  * A refund or card dispute can reach us before the payment itself, when there is nothing to attach it to yet.
@@ -41,9 +63,14 @@ async function catchUp(stripe: Stripe, db: SupabaseClient, intentId: string) {
   ])
   const refunded = (intent.latest_charge as Stripe.Charge | null)?.amount_refunded ?? 0
   if (refunded > 0) await run(db.rpc('svc_record_refund', { p_intent: intentId, p_refunded: refunded }))
-  if (disputes.data.some((d) => !['won', 'warning_closed', 'prevented'].includes(d.status))) {
+  if (disputes.data.some(isAgainstWorker)) {
     await run(db.rpc('svc_charge_dispute', { p_intent: intentId, p_open: true }))
   }
+}
+
+async function requireMember(db: SupabaseClient, userId: string) {
+  const member = await run(db.from('profiles').select('id').eq('id', userId).maybeSingle())
+  if (!member) throw new NotRecorded(`Membership for ${userId} was not recorded: no such account`)
 }
 
 async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) {
@@ -66,14 +93,17 @@ async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) 
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
       if (!isProfessional(event.data.object.metadata)) return
+      await requireMember(db, event.data.object.metadata.user_id)
       // Events can arrive out of order, so always save what Stripe says right now.
       await saveSubscription(db, await stripe.subscriptions.retrieve(event.data.object.id))
       return
     }
     case 'invoice.paid':
-      return saveInvoice(stripe, db, event.data.object, true)
-    case 'invoice.payment_failed':
-      return saveInvoice(stripe, db, event.data.object, false)
+    case 'invoice.payment_failed': {
+      const metadata = event.data.object.parent?.subscription_details?.metadata
+      if (isProfessional(metadata)) await requireMember(db, metadata!.user_id)
+      return saveInvoice(stripe, db, event.data.object, event.type === 'invoice.paid')
+    }
     case 'charge.refunded': {
       const charge = await stripe.charges.retrieve(event.data.object.id)
       const intentId = id(charge.payment_intent)
@@ -82,10 +112,10 @@ async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) 
     }
     case 'charge.dispute.created':
     case 'charge.dispute.closed': {
-      const dispute = event.data.object
+      // "Created" can arrive after "closed", so use what Stripe says right now.
+      const dispute = await stripe.disputes.retrieve(event.data.object.id)
       const intentId = id(dispute.payment_intent)
-      const against = event.type === 'charge.dispute.created' || dispute.status === 'lost'
-      if (intentId) await run(db.rpc('svc_charge_dispute', { p_intent: intentId, p_open: against }))
+      if (intentId) await run(db.rpc('svc_charge_dispute', { p_intent: intentId, p_open: isAgainstWorker(dispute) }))
       return
     }
   }
@@ -121,9 +151,11 @@ export default async (req: Request) => {
     await run(db.rpc('svc_finish_event', { p_id: event.id }))
     return new Response('OK')
   } catch (error) {
-    // A 500 makes Stripe send the event again later. Every step is safe to repeat.
     console.error('Stripe webhook', event.type, event.id, error)
     await db.rpc('svc_finish_event', { p_id: event.id, p_error: String(error).slice(0, 500) })
+    // Stripe switches off a webhook that keeps failing, so only ask for another try when one could work.
+    if (error instanceof NotRecorded) return new Response('Not recorded')
+    // A 500 makes Stripe send the event again later. Every step is safe to repeat.
     return new Response('Could not process', { status: 500 })
   }
 }

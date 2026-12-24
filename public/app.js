@@ -78,6 +78,14 @@ function showAuth(screen, start) {
  if (!db) {
   return openModal('<h2>Accounts are unavailable</h2><div class="error">The account service did not load. Refresh the page and try again.</div>');
  }
+ if (screen === 'resend') {
+  return openModal(`<h2>Get a new confirmation link</h2>
+   <form data-form="resend">
+    <label for="authEmail">Email address you signed up with</label>
+    <input id="authEmail" name="email" type="email" required autocomplete="email">
+    ${formEnd('Send confirmation link')}
+   </form>`);
+ }
  if (screen === 'forgot') {
   return openModal(`<h2>Reset your password</h2>
    <form data-form="forgot">
@@ -105,7 +113,7 @@ function showAuth(screen, start) {
     <span>I am 18 or over and agree to the <a href="/terms" target="_blank">Terms and Conditions</a>. I have read the <a href="/privacy" target="_blank">Privacy Policy</a>.</span></label>`}
    ${formEnd(login ? 'Login' : 'Create account')}
   </form>
-  ${login ? '<p><button class="btn small secondary" data-action="auth" data-screen="forgot">Forgot your password?</button></p>' : ''}`);
+  ${login ? '<p><button class="btn small secondary" data-action="auth" data-screen="forgot">Forgot your password?</button><button class="btn small secondary" data-action="auth" data-screen="resend">Resend confirmation email</button></p>' : ''}`);
 }
 
 async function loadAccount() {
@@ -578,6 +586,11 @@ async function upload(bucket, folder, files) {
  }
  return paths;
 }
+/** Deletes photos that are no longer shown. The profile is already saved, so a problem here is only logged. */
+async function discard(paths) {
+ const {error} = await db.storage.from('worker-media').remove(paths);
+ if (error) console.error('Old photo not deleted:', error);
+}
 async function saveProfile(changes) {
  profile = await ok(db.from('profiles').update({...changes, updated_at:new Date().toISOString()}).eq('id', user.id).select().single());
 }
@@ -635,7 +648,7 @@ const actions = {
  async cancelMembership() { await api('membership/cancel'); closeModal(); await draw(); say('Your membership will not renew.'); },
  async resumeMembership() { await api('membership/resume'); await draw(); say('Your membership will keep renewing.'); },
  startPayouts: () => go(['payouts/start']),
- async removePhoto(d) { await saveProfile({portfolio_paths:profile.portfolio_paths.filter(p => p !== d.path)}); await draw(); }
+ async removePhoto(d) { await saveProfile({portfolio_paths:profile.portfolio_paths.filter(p => p !== d.path)}); await discard([d.path]); await draw(); }
 };
 
 const jobFields = f => ({
@@ -661,7 +674,13 @@ const forms = {
   // Supabase reports an already registered email this way instead of as an error.
   if (data.user?.identities?.length === 0) throw new Error(AUTH_ERRORS.user_already_exists);
   if (data.session) { await loadAccount(); closeModal(); return visit(home(), 'Your account is ready. Welcome to TaskMate!'); }
-  form.outerHTML = `<div class="notice" role="status">Your account has been created. We sent a confirmation link to ${esc(f.email)}. Open it to finish signing up.</div>`;
+  form.outerHTML = `<div class="notice" role="status">Your account has been created. We sent a confirmation link to ${esc(f.email)}. Open it to finish signing up.</div>
+   <p>Nothing after a few minutes? Check your spam folder first.</p><button class="btn small secondary" data-action="auth" data-screen="resend">Send it again</button>`;
+ },
+ async resend(f, form) {
+  const {error} = await db.auth.resend({type:'signup', email:f.email.trim(), options:{emailRedirectTo:location.origin + '/'}});
+  if (error) throw authError(error);
+  form.outerHTML = '<div class="notice" role="status">If that email is waiting to be confirmed, a new link is on its way. Please check your spam folder too.</div>';
  },
  async forgot(f, form) {
   const {error} = await db.auth.resetPasswordForEmail(f.email.trim(), {redirectTo:location.origin + '/'});
@@ -720,7 +739,11 @@ document.addEventListener('change', async event => {
  if (!kind || !files.length) return;
  event.target.disabled = true; say('Uploading…');
  try {
-  if (kind === 'avatar') await saveProfile({avatar_path:(await upload('worker-media', user.id, files.slice(0, 1)))[0]});
+  if (kind === 'avatar') {
+   const old = profile.avatar_path;
+   await saveProfile({avatar_path:(await upload('worker-media', user.id, files.slice(0, 1)))[0]});
+   if (old) await discard([old]);
+  }
   else {
    if (files.length + profile.portfolio_paths.length > 12) throw new Error('You can have up to 12 portfolio photos.');
    await saveProfile({portfolio_paths:[...profile.portfolio_paths, ...await upload('worker-media', user.id, files)]});
@@ -784,7 +807,10 @@ await loadAccount();
 // Clear sign-in details that an email link leaves in the address.
 if (/access_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname);
 await draw();
-if (linkError && !recovering) openModal(`<h2>That link did not work</h2><div class="error">${esc(linkError)}</div><p>Links can be used once and expire. Log in, or ask for a new one.</p>`);
+if (linkError && !recovering) openModal(`<h2>That link did not work</h2><div class="error">${esc(linkError)}</div><p>Links can be used once and expire. If you have already confirmed your email, just log in.</p>
+ <button class="btn" data-action="auth" data-screen="login">Login</button>
+ <button class="btn secondary" data-action="auth" data-screen="resend">New confirmation link</button>
+ <button class="btn secondary" data-action="auth" data-screen="forgot">New password link</button>`);
 if (db) {
  rpc('payments_are_live').then(live => $('testmode').classList.toggle('hidden', live !== false)).catch(() => {});
  afterCheckout().catch(error => say(error.message, 'error'));
