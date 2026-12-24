@@ -1,4 +1,4 @@
--- STEP 1 OF 2. FOR APPROVAL. This file has NOT been run, and nothing runs it automatically.
+-- STEP 1 OF 2. ALREADY RUN on the live database on 24 December 2026. Kept as a record. Do not run it again.
 --
 -- Run this BEFORE publishing the one-account website. The current website keeps working with it.
 --   Never publish first: without this file, the older profile function shows full names, not "Vaughan M.".

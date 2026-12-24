@@ -38,6 +38,8 @@ function startMode() {
  const first = profile?.role === 'both' ? user.user_metadata?.start : profile?.role;
  return [saved, first].find(x => Object.hasOwn(DASHBOARDS, x ?? '')) ?? 'customer';
 }
+// Checked first, so a mistyped or cut-off link says the page is not available instead of showing an error.
+const isId = text => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text ?? '');
 const options = (list, chosen) => list.map(x => `<option${x === chosen ? ' selected' : ''}>${esc(x)}</option>`).join('');
 const list = text => [...new Set(String(text).split(',').map(x => x.trim()).filter(Boolean))].slice(0, 20);
 const mediaUrl = path => `${SUPABASE_URL}/storage/v1/object/public/worker-media/${path.split('/').map(encodeURIComponent).join('/')}`;
@@ -111,15 +113,20 @@ async function loadAccount() {
  if (!db) return;
  const {data} = await db.auth.getSession();
  if (!data.session) return;
- user = data.session.user;
+ const found = data.session.user;
+ let loaded = [null, false];
  try {
-  [profile, isAdmin] = await Promise.all([
-   ok(db.from('profiles').select('*').eq('id', user.id).maybeSingle()),
+  loaded = await Promise.all([
+   ok(db.from('profiles').select('*').eq('id', found.id).maybeSingle()),
    rpc('am_i_admin')
   ]);
  } catch (error) {
   say(error.message, 'error');
  }
+ // Set together. An email link makes the page redraw while this is loading, and a half-loaded
+ // account would open on, and remember, the wrong dashboard.
+ user = found;
+ [profile, isAdmin] = loaded;
  mode = startMode();
 }
 
@@ -294,23 +301,8 @@ function tierCards(tiers, currentRank) {
 const JOB_LABEL = {open:'Open for quotes',assigned:'Worker chosen',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled',disputed:'Problem reported'};
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const myJobs = () => ok(db.from('jobs').select('*, quotes(status)').eq('customer_id', user.id).order('created_at', {ascending:false}));
-/**
- * True once step 1 of the privacy migration is on this database. Before that, an account with both kinds of access
- * would have its full name shown by the older profile function, so nobody is given both until this is true.
- * Any unclear answer counts as "not yet". Remove this, and the two checks that use it, once step 1 has been run.
- */
-async function privacyReady() {
- const {error} = await db.rpc('job_details', {p_job:'00000000-0000-0000-0000-000000000000'});
- return !error || error.code === '42501'; // 42501: it exists, and visitors who are not logged in may not use it.
-}
 /** The job page never receives the customer's identity. */
-async function jobDetails(id) {
- const found = await db.rpc('job_details', {p_job:id});
- if (found.error?.code !== 'PGRST202') return ok(found);
- // Step 1 of the privacy migration has not been run on this database yet. Remove these lines once it has.
- const job = await ok(db.from('jobs').select('*').eq('id', id).maybeSingle());
- return job && {...job, mine:job.customer_id === user.id};
-}
+const jobDetails = id => isId(id) ? rpc('job_details', {p_job:id}) : null;
 const quotesWaiting = job => job.quotes.filter(q => q.status === 'pending').length;
 const isPast = b => b.stage === 'cancelled' || (b.stage === 'completed' && b.payment?.status !== 'pending');
 const jobCard = j => `<article class="job">
@@ -345,7 +337,7 @@ const pages = {
  },
 
  async worker(view, id) {
-  const w = await rpc('worker_profile', {p_worker:id});
+  const w = isId(id) ? await rpc('worker_profile', {p_worker:id}) : null;
   view.innerHTML = !w ? `<div class="panel">${empty('This worker profile is not available.')}</div>` : `<div class="panel">
    ${person(w)}<p class="pre">${esc(w.bio || 'No description yet.')}</p>
    ${w.website ? `<p><a href="${esc(w.website)}" target="_blank" rel="noopener nofollow ugc">Visit website</a></p>` : ''}
@@ -608,7 +600,6 @@ const actions = {
  // Turns on the second side of the signed-in account. It updates that one profile and never makes a new account.
  async activate(d) {
   if (!profile) throw new Error('Your profile did not load. Refresh the page and try again.');
-  if (!await privacyReady()) throw new Error('Using both dashboards on one account is not available yet. Please try again later.');
   await saveProfile({role:'both'});
   setMode(d.side); await draw();
   say(`Your ${DASHBOARDS[d.side].name} is active. Use the switch at the top to move between dashboards.`);
@@ -663,9 +654,8 @@ const forms = {
  },
  async register(f, form) {
   if (!f.name.trim()) throw new Error('Please enter your name.');
-  const role = await privacyReady() ? 'both' : f.start;
   const {data, error} = await db.auth.signUp({email:f.email.trim(), password:f.password, options:{
-   emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role, start:f.start, terms_version:TERMS_VERSION}
+   emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role:'both', start:f.start, terms_version:TERMS_VERSION}
   }});
   if (error) throw authError(error);
   // Supabase reports an already registered email this way instead of as an error.

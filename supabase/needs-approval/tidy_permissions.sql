@@ -3,7 +3,7 @@
 -- What it does: tidies permissions left over from the original project. It deletes no accounts, jobs, payments or tables.
 -- Why it needs your approval: it removes permissions and access rules, which is a one-way change unless you put them back.
 -- If you do not run it: the site still works. Row level security already blocks these actions. This adds a second lock.
--- When to run it: only after both one_account steps. Step 1 stops if this has already changed the rules it checks.
+-- When to run it: any time. Both one_account steps, which had to come first, have been run.
 -- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
 
 begin;

@@ -14,6 +14,7 @@ An Australian local job marketplace. Customers post jobs, workers quote, and the
 
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/migrations/`.
 `supabase/needs-approval/` holds changes that have not been run.
+`supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 
 When the terms change, update the date at the top of `terms.html` and `TERMS_VERSION` in `app.js`.
@@ -30,7 +31,7 @@ One email address and password covers hiring and working. The switch at the top 
 - Workers read jobs through `job_details`, which leaves out who posted them.
 - Job posts, profiles, quotes and reviews are refused if they contain the writer's full name. Job posts and reviews are also refused if they contain a phone number or email address.
 - Administrators are listed in `admin_users`. `role` never gives administrator access.
-- Release order: `one_account_step_1_before_publishing.sql`, publish the website, then `one_account_step_2_after_publishing.sql` straight away. Until step 1 is run, the website gives new accounts one kind of access only (`privacyReady` in `app.js`).
+- The two scripts in `supabase/applied/` must be on any new copy of the database before the website is used with it. Without them, full names are shown.
 
 ## Rules
 
