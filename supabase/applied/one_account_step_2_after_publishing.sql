@@ -1,4 +1,4 @@
--- STEP 2 OF 2. FOR APPROVAL. This file has NOT been run, and nothing runs it automatically.
+-- STEP 2 OF 2. ALREADY RUN on the live database on 24 December 2026. Kept as a record. Do not run it again.
 --
 -- Run this STRAIGHT AFTER the one-account website is published and a job page opens. If it is run earlier, workers
 --   on the current website cannot open other people's jobs, because that website reads the whole row.

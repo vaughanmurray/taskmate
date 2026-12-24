@@ -25,6 +25,24 @@ async function jobPaid(stripe: Stripe, db: SupabaseClient, session: Stripe.Check
     )
   } else if (result !== 'paid' && result !== 'already') {
     throw new Error(`Job payment ${session.metadata!.payment_id} was not recorded: ${result}`)
+  } else {
+    await catchUp(stripe, db, intentId)
+  }
+}
+
+/**
+ * A refund or card dispute can reach us before the payment itself, when there is nothing to attach it to yet.
+ * So once the payment is recorded, ask Stripe whether either has already happened.
+ */
+async function catchUp(stripe: Stripe, db: SupabaseClient, intentId: string) {
+  const [intent, disputes] = await Promise.all([
+    stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge'] }),
+    stripe.disputes.list({ payment_intent: intentId, limit: 10 }),
+  ])
+  const refunded = (intent.latest_charge as Stripe.Charge | null)?.amount_refunded ?? 0
+  if (refunded > 0) await run(db.rpc('svc_record_refund', { p_intent: intentId, p_refunded: refunded }))
+  if (disputes.data.some((d) => !['won', 'warning_closed', 'prevented'].includes(d.status))) {
+    await run(db.rpc('svc_charge_dispute', { p_intent: intentId, p_open: true }))
   }
 }
 
