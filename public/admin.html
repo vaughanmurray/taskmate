@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Administrator — TaskMate</title>
+<link rel="stylesheet" href="/styles.css">
+<script src="/vendor/supabase.js" defer></script>
+<script type="module" src="/admin.js"></script>
+</head>
+<body>
+<header><div class="shell"><div class="nav">
+  <a class="brand" href="/"><span class="mark">✦</span>TaskMate</a>
+  <div id="accountArea"><span>Administrator</span><a class="btn small secondary" href="/">Back to site</a></div>
+</div></div></header>
+<main class="shell">
+  <nav class="tabs" id="tabs" aria-label="Administrator"></nav>
+  <div id="banner" role="status"></div>
+  <div id="view" class="single"><p class="muted">Loading…</p></div>
+</main>
+<div id="modal" class="modal hidden"><div class="modalbox" role="dialog" aria-modal="true" aria-label="Administrator action">
+  <button class="close" data-action="closeModal">✕ Close</button><div id="modalcontent"></div></div></div>
+</body>
+</html>

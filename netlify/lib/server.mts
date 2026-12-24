@@ -1,0 +1,83 @@
+import Stripe from 'stripe'
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
+import type { Context } from '@netlify/functions'
+
+/** An error whose message is safe to show to the person using the site. */
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+export function database(): SupabaseClient {
+  const url = Netlify.env.get('SUPABASE_URL')
+  const key = Netlify.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!url || !key) throw new HttpError(503, 'The account service is not set up yet.')
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+}
+
+/** Live keys are refused until STRIPE_LIVE_APPROVED is set to "true" on purpose. */
+export function stripeClient(): { stripe: Stripe; livemode: boolean } {
+  const key = Netlify.env.get('STRIPE_SECRET_KEY')
+  if (!key) throw new HttpError(503, 'Payments are not set up yet.')
+  const livemode = /^(sk|rk)_live_/.test(key)
+  if (livemode && Netlify.env.get('STRIPE_LIVE_APPROVED') !== 'true') {
+    throw new HttpError(503, 'Live payments have not been approved yet.')
+  }
+  return { stripe: new Stripe(key, { maxNetworkRetries: 2 }), livemode }
+}
+
+/** Test and live records never mix: the key and the database must be in the same mode. */
+export async function requireSameMode(db: SupabaseClient, livemode: boolean) {
+  const settings = await run(db.from('platform_settings').select('stripe_livemode').single())
+  if (settings.stripe_livemode !== livemode) {
+    throw new HttpError(503, 'Payments are paused while TaskMate switches payment mode.')
+  }
+}
+
+export async function run<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>): Promise<NonNullable<T>> {
+  const { data, error } = await query
+  if (error) throw new Error(error.message)
+  return data as NonNullable<T>
+}
+
+export type Profile = { id: string; display_name: string; role: string; suspended_at: string | null }
+
+export async function requireUser(req: Request, db: SupabaseClient): Promise<{ user: User; profile: Profile }> {
+  const token = req.headers.get('authorization')?.replace(/^Bearer /i, '')
+  if (!token) throw new HttpError(401, 'Please log in first.')
+  const { data, error } = await db.auth.getUser(token)
+  if (error || !data.user) throw new HttpError(401, 'Your session has ended. Please log in again.')
+  const profile = await run(
+    db.from('profiles').select('id, display_name, role, suspended_at').eq('id', data.user.id).maybeSingle(),
+  )
+  if (!profile) throw new HttpError(403, 'Your profile is missing. Please contact TaskMate support.')
+  if (profile.suspended_at) throw new HttpError(403, 'This account is suspended. Please contact TaskMate support.')
+  return { user: data.user, profile }
+}
+
+export async function requireWorker(req: Request, db: SupabaseClient) {
+  const found = await requireUser(req, db)
+  if (!['worker', 'both'].includes(found.profile.role)) throw new HttpError(403, 'This is for worker accounts only.')
+  return found
+}
+
+export async function requireAdmin(req: Request, db: SupabaseClient) {
+  const found = await requireUser(req, db)
+  const admin = await run(db.from('admin_users').select('user_id').eq('user_id', found.user.id).maybeSingle())
+  if (!admin) throw new HttpError(403, 'Administrator access required.')
+  return found
+}
+
+export function endpoint(fn: (req: Request, context: Context) => Promise<unknown>) {
+  return async (req: Request, context: Context) => {
+    const headers = { 'Cache-Control': 'no-store' }
+    try {
+      return Response.json((await fn(req, context)) ?? { ok: true }, { headers })
+    } catch (error) {
+      if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status, headers })
+      console.error(new URL(req.url).pathname, error)
+      return Response.json({ error: 'Something went wrong. Please try again.' }, { status: 500, headers })
+    }
+  }
+}

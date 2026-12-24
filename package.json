@@ -1,0 +1,10 @@
+{
+  "name": "taskmate",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@netlify/functions": "^7.1.1",
+    "@supabase/supabase-js": "^2.121.0",
+    "stripe": "^23.4.0"
+  }
+}
