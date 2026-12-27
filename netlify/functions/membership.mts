@@ -1,7 +1,7 @@
 import type { Config } from '@netlify/functions'
 import type Stripe from 'stripe'
 import { database, endpoint, HttpError, requireSameMode, requireWorker, stripeClient } from '../lib/server.mts'
-import { findOpenSubscription, findOrCreateCustomer, findOrCreatePrice, PLANS, saveSubscription, type Interval } from '../lib/membership.mts'
+import { catchUpInvoices, findOpenSubscription, findOrCreateCustomer, findOrCreatePrice, PLANS, saveSubscription, type Interval } from '../lib/membership.mts'
 
 async function portalConfiguration(stripe: Stripe) {
   const { data } = await stripe.billingPortal.configurations.list({ active: true, limit: 100 })
@@ -43,6 +43,7 @@ export default endpoint(async (req, context) => {
         client_reference_id: user.id,
         line_items: [{ price: await findOrCreatePrice(stripe, interval), quantity: 1 }],
         allowed_payment_method_types: ['card'],
+        wallet_options: { link: { display: 'never' } }, // Its pre-ticked "save my details" box blocks paying until a phone number is typed.
         adaptive_pricing: { enabled: false }, // Everyone is charged in Australian dollars.
         metadata,
         subscription_data: { metadata },
@@ -51,6 +52,9 @@ export default endpoint(async (req, context) => {
       })
       return { url: session.url }
     }
+    // Called when a worker returns from checkout, so a slow or missed webhook never leaves them without what they paid for.
+    case 'confirm':
+      return { saved: await catchUpInvoices(stripe, db, { customer }) }
     case 'cancel':
     case 'resume': {
       if (!current) throw new HttpError(404, 'You do not have an active membership.')

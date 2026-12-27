@@ -3,7 +3,7 @@
 import { $, api, closeModal, day, db, esc, formEnd, listen, money, openModal, percent, rpc, say } from './lib.js';
 
 const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['bookings','Bookings'],['disputes','Disputes'],
- ['payments','Job payments'],['memberships','Memberships'],['membership_payments','Membership payments'],['settings','Settings'],['log','Activity log']];
+ ['payments','Job payments'],['payouts','Worker payouts'],['memberships','Memberships'],['membership_payments','Membership payments'],['settings','Settings'],['log','Activity log']];
 let search = '';
 
 const tag = (text, kind = '') => `<span class="tag ${kind}">${esc(text)}</span>`;
@@ -45,12 +45,17 @@ const LISTS = {
  ],
  payments:[
   ['Date', r => day(r.transaction_date) + mode(r)],
-  ['Job', r => `${esc(r.title)}<details><summary>IDs</summary><div class="meta">Job ${esc(r.job_id)}<br>Customer ${esc(r.customer_id)}<br>Worker ${esc(r.worker_id)}<br>Stripe ${esc(r.stripe_payment_intent_id || '–')}</div></details>`],
-  ['People', r => `${esc(r.customer)} →<br>${esc(r.worker)}`], ['Amount', r => money(r.amount_cents), 'num'],
+  ['Job', r => `${esc(r.title)}<details><summary>IDs</summary><div class="meta">Job ${esc(r.job_id)}<br>Customer ${esc(r.customer_id)}<br>Worker ${esc(r.worker_id)}<br>Stripe ${esc(r.stripe_payment_intent_id || '–')}${(r.transfers || []).map(t => `<br>${t.kind === 'sent' ? 'Sent to worker' : 'Taken back from worker'} ${money(t.amount_cents)}, ${day(t.date)}: ${esc(t.id)}${t.payout_id ? ` in payout ${esc(t.payout_id)}` : ''}`).join('')}</div></details>`],
+  ['People', r => `${esc(r.customer)} →<br>${esc(r.worker)}`], ['Customer pays', r => `${money(r.amount_cents + r.booking_fee_cents)}<div class="meta">${money(r.amount_cents)} job<br>${money(r.booking_fee_cents)} booking fee</div>`, 'num'],
   ['Commission', r => `${money(r.commission_cents)}<div class="meta">${percent(r.commission_rate_bps)}</div>`, 'num'], ['GST', r => money(r.gst_cents), 'num'],
-  ['Worker net', r => money(r.worker_payout_cents), 'num'], ['Stripe fee', r => money(r.stripe_fee_cents), 'num'],
-  ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : 'grey')}${r.refund_status !== 'none' ? tag(r.refund_status === 'partial' ? 'Part refunded' : 'Refunded', 'red') : ''}${r.is_fraudulent ? tag('Fraud', 'red') : ''}${r.charge_disputed ? tag('Card dispute', 'red') : ''}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
-  ['', r => (r.status === 'paid' && r.refund_status !== 'refunded' ? button('askRefund', 'Refund', r, 'danger', `data-amount="${money(r.amount_cents - r.refunded_cents)}"`) : '') + button('askFraud', r.is_fraudulent ? 'Clear fraud flag' : 'Flag as fraud', r, 'secondary', `data-on="${r.is_fraudulent ? '' : '1'}"`)]
+  ['Worker share', r => `${money(r.worker_payout_cents)}${r.status === 'paid' ? `<div class="meta">${money(r.worker_sent_cents)} with worker</div>` : ''}`, 'num'], ['Stripe fee', r => `${money(r.stripe_fee_cents)}${r.dispute_fee_cents ? `<div class="meta">+ ${money(r.dispute_fee_cents)} dispute</div>` : ''}`, 'num'],
+  ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : 'grey')}${r.refund_status !== 'none' ? tag(r.refund_status === 'partial' ? 'Part refunded' : 'Refunded', 'red') : ''}${r.is_fraudulent ? tag('Fraud', 'red') : ''}${r.refunded_cents ? `<div class="meta">${money(r.refunded_cents + r.booking_fee_refunded_cents)} refunded</div>` : ''}${r.dispute_status ? tag('Card dispute: ' + words(r.dispute_status), r.charge_disputed ? 'red' : 'grey') : ''}${r.attention ? `<div class="error">${esc(r.attention)}</div>` : ''}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
+  ['', r => (r.status === 'paid' && !r.charge_disputed && r.amount_cents + r.booking_fee_cents > r.refunded_cents + r.booking_fee_refunded_cents ? button('askRefund', 'Refund', r, 'danger', `data-job="${r.amount_cents - r.refunded_cents}" data-fee="${r.booking_fee_cents - r.booking_fee_refunded_cents}"`) : '') + button('askFraud', r.is_fraudulent ? 'Clear fraud flag' : 'Flag as fraud', r, 'secondary', `data-on="${r.is_fraudulent ? '' : '1'}"`)]
+ ],
+ payouts:[
+  ['Created', r => day(r.created_at) + mode(r)], ['Worker', r => esc(r.worker)], ['Amount', r => money(r.amount_cents), 'num'],
+  ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : r.status === 'failed' ? 'red' : 'grey')}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
+  ['Arrives', r => day(r.arrival_date)], ['Jobs included', r => (r.jobs || []).map(esc).join('<br>') || '–'], ['Stripe', r => `<span class="meta">${esc(r.id)}<br>${esc(r.stripe_account_id)}</span>`]
  ],
  memberships:[
   ['Member', r => `${esc(r.display_name)}<div class="meta">${esc(r.email)}</div>`], ['Plan', r => (r.plan_interval === 'year' ? 'Annual' : 'Monthly') + mode(r)], ['Status', r => words(r.status)],
@@ -69,10 +74,12 @@ const LISTS = {
 };
 
 async function overview(view) {
- const o = await rpc('admin_overview');
+ const [o, m] = await Promise.all([rpc('admin_overview'), rpc('admin_money')]);
  view.innerHTML = `${o.settings.stripe_livemode ? '' : '<div class="warn">Money figures below are Stripe <strong>test</strong> payments. No real money has been taken.</div>'}
   <h2>People</h2><div class="grid4">${stat('Customers', o.customers)}${stat('Workers', o.workers)}${stat('Active workers', o.active_workers, 'Quoted or booked in 30 days')}${stat('Professional Gold', o.professional_members)}</div>
   <h2>Revenue</h2><div class="grid4">${stat('Membership revenue', money(o.membership_revenue_cents), 'After refunds')}${stat('Commission revenue', money(o.commission_revenue_cents), o.commission_gst_cents ? `Plus ${money(o.commission_gst_cents)} GST collected` : 'After refunds, before Stripe fees')}${stat('Refunds', money(o.refund_cents), `${o.refund_count} payment${o.refund_count === 1 ? '' : 's'}`)}${stat('Failed payments', o.failed_payments, 'Not yet paid')}</div>
+  <h2>Job payments after costs</h2><div class="grid4">${stat('Commission and booking fees', money(m.commission_cents + m.booking_fee_cents), `${money(m.commission_cents)} commission, ${money(m.booking_fee_cents)} booking fees`)}${stat('Stripe card and dispute fees', money(m.stripe_fee_cents), 'Exact, from Stripe')}${stat('Worker payout costs', money(m.payout_cost_cents), 'Estimate. Stripe bills this monthly.')}${stat('What TaskMate keeps', money(m.net_cents), m.owed_back_cents ? `After ${money(m.owed_back_cents)} workers still owe back` : 'Before tax. Memberships are separate.')}</div>
+  ${m.needs_attention ? `<div class="error">${m.needs_attention} job payment${m.needs_attention === 1 ? ' needs' : 's need'} your attention. Open Job payments to see why.</div>` : ''}
   <h2>Jobs</h2><div class="grid4">${stat('Open', o.open_jobs)}${stat('Completed', o.completed_jobs)}${stat('Cancelled', o.cancelled_jobs)}${stat('Open disputes', o.open_disputes)}</div>
   <h2>Memberships</h2><div class="grid3">${stat('Renewals due', o.renewals_due_30d, 'Next 30 days')}${stat('Renewals paid', o.renewals_paid_30d, 'Last 30 days')}${stat('Cancellations', o.membership_cancellations, 'Ended or not renewing')}</div>
   <h2>Achievement tiers</h2><div class="grid4">${o.tiers.map(t => stat(esc(t.name), t.workers, `${percent(t.commission_bps)} commission`)).join('')}</div>`;
@@ -80,7 +87,7 @@ async function overview(view) {
 
 async function settings(view) {
  const {settings:s} = await rpc('admin_overview');
- view.innerHTML = `<div class="panel"><h2>GST on commission</h2><p>Commission percentages do not include GST. When this is on, GST is added on top of the commission for jobs completed from then on. Turn it on only once TaskMate is registered for GST.</p>
+ view.innerHTML = `<div class="panel"><h2>GST</h2><p>Commission percentages do not include GST. When this is on, GST is added on top of the commission for jobs completed from then on, and is recorded as already included in the booking fee. Turn it on only once TaskMate is registered for GST.</p>
    <form data-form="gst"><label class="check"><input type="checkbox" name="enabled" ${s.gst_enabled ? 'checked' : ''}> TaskMate is registered for GST</label><br>
    <label for="gstrate">GST rate (%)</label><input id="gstrate" name="rate" type="number" min="0" max="30" step="0.1" required value="${s.gst_rate_bps / 100}" style="max-width:140px">${formEnd('Save')}</form></div>
   <div class="panel"><h2>Stripe</h2><div id="stripe"><p class="muted">Checking Stripe…</p></div></div>`;
@@ -90,11 +97,14 @@ async function settings(view) {
   const line = (good, text) => `<li>${good ? '✅' : '⚠️'} ${text}</li>`;
   html = `<ul style="list-style:none;padding:0">
    ${line(true, x.livemode ? '<strong>Live mode</strong>: real cards are charged.' : '<strong>Test mode</strong>: no real money is taken.')}
+   ${line(true, `Stripe account: <strong>${esc(x.accountName || 'No name set')}</strong> (${esc(x.accountId)})`)}
    ${line(x.chargesEnabled, x.chargesEnabled ? 'Stripe has approved this account to take payments.' : 'Stripe has not approved this account for live payments. Finish your business details in Stripe.')}
    ${line(x.payoutsEnabled, x.payoutsEnabled ? 'Payouts to your bank are on.' : 'Payouts to your bank are not on yet.')}
+   ${line(x.connectEnabled, x.connectEnabled ? 'Stripe Connect is on, so workers can set up payouts.' : 'Stripe Connect is not switched on. Workers cannot set up payouts yet.')}
    ${line(x.prices.length === 2, x.prices.length === 2 ? 'Professional Gold prices: ' + x.prices.map(p => `${money(p.amount)} per ${p.interval}`).join(' and ') + '.' : 'Professional Gold prices are created automatically at the first checkout.')}
    ${line(x.webhookUrl && !x.webhookMissing.length, !x.webhookUrl ? 'No webhook found in Stripe.' : x.webhookMissing.length ? `The webhook is missing these events: ${x.webhookMissing.map(esc).join(', ')}.` : `Webhook set up: ${esc(x.webhookUrl)}`)}
    ${line(x.webhookSecretSet, x.webhookSecretSet ? 'Webhook signing secret is set.' : 'Webhook signing secret is missing.')}
+   ${line(x.lastEvent, x.lastEvent ? `Last confirmed message from Stripe: ${esc(x.lastEvent.event_type)}, ${new Date(x.lastEvent.created_at).toLocaleString('en-AU')}.` : 'No message from Stripe has arrived in this mode yet. The first payment will send one.')}
    ${x.otherProducts.length ? line(false, `Other active Stripe products, not used by TaskMate: ${x.otherProducts.map(esc).join(', ')}. Archive them in Stripe.`) : ''}</ul>
    ${x.livemode !== x.recordsLivemode ? `<div class="warn">Stripe is in ${x.livemode ? 'live' : 'test'} mode but TaskMate is counting ${x.recordsLivemode ? 'live' : 'test'} records, so payments are paused.</div><button class="btn" data-action="askMode" data-live="${x.livemode ? '1' : ''}">Switch TaskMate to ${x.livemode ? 'live' : 'test'} records</button>` : ''}`;
  } catch (error) { html = `<div class="error">${esc(error.message)}</div>`; }
@@ -128,13 +138,15 @@ listen({
  askResolve: d => openModal(`<h2>Resolve dispute</h2>${form('resolve', d.id, `<label for="how">Decision</label><select id="how" name="how"><option value="completed">The job was completed. The customer pays.</option><option value="worker_fault">The worker is at fault. Counts against them.</option><option value="excluded">No one is at fault. Cancel without counting it.</option></select><p class="muted">If the customer has already paid and should get money back, refund the payment under Job payments as well.</p>`, 'Resolve')}`),
  askOutcome: d => openModal(`<h2>Change how this counts</h2>${form('outcome', d.id, `<label for="how">Completion rate</label><select id="how" name="how"><option value="excluded"${d.outcome === 'excluded' ? ' selected' : ''}>Not counted</option><option value="worker_fault"${d.outcome === 'worker_fault' ? ' selected' : ''}>Counts against the worker</option></select>`, 'Save')}`),
  askFraud: d => openModal(`<h2>${d.on ? 'Flag as fraud' : 'Clear fraud flag'}</h2><p>${d.on ? 'This payment stops counting towards the worker’s tier straight away, with no grace period.' : 'This payment counts towards the worker’s tier again.'}</p>${form('fraud', d.id, '', 'Save', on(d))}`),
- askRefund: d => openModal(`<h2>Refund ${esc(d.amount)}?</h2><p>The customer gets all of it back. The worker’s share and TaskMate’s commission are both reversed. This cannot be undone.</p><div class="formerror"></div><button class="btn danger" data-action="refund" data-id="${esc(d.id)}">Refund customer</button>`),
- refund: async d => { await api('admin/payments/refund-job', {paymentId:d.id}); await done('Refund sent to Stripe. This list updates when Stripe confirms it.'); },
+ askRefund: d => openModal(`<h2>Refund the customer</h2><p>The worker’s share and TaskMate’s commission go back in the same proportion. This cannot be undone.</p><form data-form="refund"><input type="hidden" name="id" value="${esc(d.id)}">
+  <label for="back">Job price to refund (AUD), up to ${money(d.job)}</label><input id="back" name="back" type="number" min="0" max="${d.job / 100}" step="0.01" required value="${d.job / 100}">
+  ${Number(d.fee) ? `<label class="check"><input type="checkbox" name="fee"> Also return the ${money(d.fee)} booking fee</label><p class="muted">Return it if TaskMate made a mistake or the law requires it. Stripe keeps its card fee on every refund, so TaskMate pays that itself when the booking fee is returned.</p>` : ''}${formEnd('Send refund')}</form>`),
  askEndMembership: d => openModal(`<h2>Stop this membership renewing?</h2><p>The member keeps their benefits until the end of the time they paid for.</p><div class="formerror"></div><button class="btn danger" data-action="endMembership" data-id="${esc(d.id)}">Stop renewal</button>`),
  endMembership: async d => { await api('admin/payments/cancel-membership', {subscriptionId:d.id}); await done('Stripe will not renew this membership. This list updates when Stripe confirms it.'); },
  askMode: d => openModal(`<h2>Switch to ${d.live ? 'live' : 'test'} records?</h2><p>Dashboards, tiers and memberships will count only ${d.live ? 'live' : 'test'} payments.</p><div class="formerror"></div><button class="btn" data-action="switchMode">Switch</button>`),
  switchMode: async () => { await api('admin/payments/use-current-mode'); await done('Payment mode updated.'); }
 }, {
+ refund: async f => { await api('admin/payments/refund-job', {paymentId:f.id, amountCents:Math.round(Number(f.back) * 100), includeBookingFee:Boolean(f.fee)}); await done('Refund sent. Banks usually show it in 5 to 10 business days.'); },
  gst: async f => { await rpc('admin_update_gst', {p_enabled:Boolean(f.enabled), p_rate_bps:Math.round(Number(f.rate) * 100)}); await done('GST settings saved.'); },
  suspend: async f => { await rpc('admin_set_suspended', {p_user:f.id, p_suspended:Boolean(f.on), p_note:f.note}); await done('Account updated.'); },
  resolve: async f => { await rpc('admin_resolve_dispute', {p_dispute:f.id, p_resolution:f.how, p_note:f.note}); await done('Dispute resolved.'); },

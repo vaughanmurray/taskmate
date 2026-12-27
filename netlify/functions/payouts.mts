@@ -1,5 +1,6 @@
 import type { Config } from '@netlify/functions'
-import { database, endpoint, HttpError, requireSameMode, requireWorker, run, stripeClient } from '../lib/server.mts'
+import { database, endpoint, HttpError, protectLive, requireSameMode, requireWorker, run, stripeClient } from '../lib/server.mts'
+import { syncPayouts } from '../lib/payments.mts'
 import { connectError, createAccount, onboardingLink, refreshAccount } from '../lib/connect.mts'
 
 export default endpoint(async (req, context) => {
@@ -11,11 +12,13 @@ export default endpoint(async (req, context) => {
 
   switch (context.params.action) {
     case 'status':
+      if (account) await syncPayouts(stripe, db, user.id, account.id, livemode)
       return { started: Boolean(account), ready: account?.ready ?? false, needs: account?.needs ?? 0 }
     case 'start':
       try {
         let accountId = account?.id
         if (!accountId) {
+          await protectLive(db, 'stripe_accounts', 'worker_id', user.id, livemode)
           accountId = await createAccount(stripe, user.id, profile.display_name, user.email)
           await run(db.from('stripe_accounts').upsert({
             worker_id: user.id, stripe_account_id: accountId, livemode,

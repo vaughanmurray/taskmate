@@ -235,3 +235,11 @@ fieldset .meta { margin:0 0 12px; }
   .stats .box { padding:12px;align-content:space-between; }
   .stats .muted { font-size:13px;line-height:1.3; }
 }
+
+/* Price summary */
+.sum { margin:14px 0;border:1px solid var(--line);border-radius:12px;padding:6px 14px; }
+.sum > div { display:flex;justify-content:space-between;gap:12px;padding:8px 0; }
+.sum dd { margin:0;font-variant-numeric:tabular-nums;white-space:nowrap; }
+.sum .total { border-top:1px solid var(--line);font-size:19px;font-weight:850; }
+.price { text-align:right;flex:none;max-width:50%; }
+.price .meta { font-weight:400; }
