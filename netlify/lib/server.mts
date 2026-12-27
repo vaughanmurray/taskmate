@@ -35,10 +35,27 @@ export async function requireSameMode(db: SupabaseClient, livemode: boolean) {
   }
 }
 
+/** Each person has one saved Stripe record. Going live replaces a test one, but testing must never replace a live one. */
+export async function protectLive(db: SupabaseClient, table: 'stripe_accounts' | 'stripe_customers', column: 'worker_id' | 'user_id', userId: string, livemode: boolean) {
+  if (livemode) return
+  const saved = await run(db.from(table).select('livemode').eq(column, userId).maybeSingle())
+  if (saved?.livemode) throw new HttpError(409, 'This account is already set up for live payments, so it cannot be used for testing.')
+}
+
 export async function run<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>): Promise<NonNullable<T>> {
   const { data, error } = await query
   if (error) throw new Error(error.message)
   return data as NonNullable<T>
+}
+
+/** The one Netlify project that runs scheduled work. Any other project built from this repository skips it. */
+const MAIN_PROJECT = '88921930-563c-4b58-b327-33907f027933' // taskmate-8ege
+
+export function isMainProject(context: Context) {
+  const project = context.site?.id
+  if (!project || project === MAIN_PROJECT) return true
+  console.log(`Skipped: ${context.site.name ?? project} is not the main TaskMate project`)
+  return false
 }
 
 export type Profile = { id: string; display_name: string; role: string; suspended_at: string | null }

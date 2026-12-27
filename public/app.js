@@ -6,7 +6,17 @@ const NAME_NOTE = 'Your full name is private. Other people see only your first n
 const STATES = ['QLD','NSW','VIC','SA','WA','TAS','NT','ACT'];
 const MAX_PHOTOS = 6;
 // The date at the top of /terms. Change both together.
-const TERMS_VERSION = '2026-12-24';
+const TERMS_VERSION = '2026-12-27';
+
+// The booking fee and lowest job price come from the database, so this page never has its own copy of the numbers.
+let pricing = null;
+const loadPricing = async () => pricing ??= await rpc('pricing');
+const bookingFee = cents => Math.max(pricing.booking_fee_min_cents, Math.round(cents * pricing.booking_fee_bps / 10000));
+const feeRule = () => `${percent(pricing.booking_fee_bps)} of the job price, minimum ${money(pricing.booking_fee_min_cents)}`;
+/** The job price, booking fee and total, always shown together. */
+const priceLines = (job, fee) => `<dl class="sum"><div><dt>Job price</dt><dd>${money(job)}</dd></div>
+ ${fee ? `<div><dt>TaskMate booking fee</dt><dd>${money(fee)}</dd></div>` : ''}
+ <div class="total"><dt>Total</dt><dd>${money(job + fee)}</dd></div></dl>`;
 
 let user = null;
 let profile = null;
@@ -237,6 +247,9 @@ async function jobPhotos(jobId) {
   `<figure><a href="${esc(s.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(s.signedUrl)}" alt="Job photo"></a></figure>`).join('')}</div>`;
 }
 
+const budgetNote = cents => cents >= pricing.min_job_cents
+ ? `At this price you would pay ${money(cents + bookingFee(cents))} in total, including a ${money(bookingFee(cents))} TaskMate booking fee.`
+ : `The total you pay is the job price plus a TaskMate booking fee: ${feeRule()}.`;
 const jobForm = (job = {}) => `
  <div class="formgrid">
   <div class="field full"><label for="title">Job title *</label>
@@ -244,8 +257,9 @@ const jobForm = (job = {}) => `
   <div class="field"><label for="cat">Category *</label>
    <select id="cat" name="category" required><option value="">Choose category</option>${options(CATEGORIES, job.category)}</select></div>
   <div class="field"><label for="budget">Budget (AUD) *</label>
-   <input id="budget" name="budget" type="number" min="5" max="100000" step="1" required value="${job.budget_cents ? job.budget_cents / 100 : ''}" placeholder="150">
-   <label class="check"><input type="checkbox" name="flexible" ${job.budget_flexible ? 'checked' : ''}> This is only a guide. I am open to quotes.</label></div>
+   <input id="budget" name="budget" type="number" min="${pricing.min_job_cents / 100}" max="100000" step="1" required aria-describedby="budgettotal" value="${job.budget_cents ? job.budget_cents / 100 : ''}" placeholder="150">
+   <label class="check"><input type="checkbox" name="flexible" ${job.budget_flexible ? 'checked' : ''}> This is only a guide. I am open to quotes.</label>
+   <p class="meta" id="budgettotal" aria-live="polite">${budgetNote(job.budget_cents)}</p></div>
   <div class="field"><label for="suburb">Suburb *</label>
    <input id="suburb" name="suburb" required maxlength="100" value="${esc(job.suburb)}" placeholder="Ipswich"></div>
   <div class="field"><label for="state">State *</label><select id="state" name="state">${options(STATES, job.state || profile?.state || 'QLD')}</select></div>
@@ -258,6 +272,13 @@ const jobForm = (job = {}) => `
  </div>`;
 
 const STEPS = [['pending','Awarded'],['confirmed','Accepted'],['in_progress','In progress'],['awaiting_confirmation','Done'],['completed','Confirmed']];
+
+/** Where the worker's share is, in plain words. */
+const paidOut = p => p.card_dispute ? 'The customer’s bank is disputing this payment, so your share is on hold until the bank decides.'
+ : p.payout?.status === 'paid' ? `Your share reached your bank on ${day(p.payout.arrival_date)}.`
+ : p.payout?.status === 'failed' ? 'Your bank did not accept the payout. Please check your bank details in Payouts.'
+ : p.payout ? `Your share is on its way to your bank, due ${day(p.payout.arrival_date)}.`
+ : 'Your share is in your Stripe balance and goes to your bank automatically.';
 
 function bookingCard(b) {
  const worker = b.role === 'worker', at = STEPS.findIndex(s => s[0] === b.stage), p = b.payment, id = `data-id="${esc(b.id)}"`;
@@ -281,18 +302,19 @@ function bookingCard(b) {
  } else if (b.stage === 'completed') {
   if (p?.status === 'pending') {
    text = worker ? (b.worker_can_be_paid ? 'Waiting for the customer to pay.' : 'Set up payouts on your dashboard so the customer can pay you.')
-    : 'Job confirmed. Please pay for the work.';
+    : b.worker_can_be_paid ? 'Job confirmed. Please pay for the work.' : 'Job confirmed. You can pay as soon as the worker finishes setting up their payouts.';
    if (p.failure_reason) text += ` The last payment did not go through: ${p.failure_reason}`;
-   buttons = (worker ? '' : act('payJob', `Pay ${money(b.amount_cents)}`)) + report;
+   buttons = (worker || !b.worker_can_be_paid ? '' : act('askPay', `Review and pay ${money(b.total_cents)}`)) + report;
   } else if (p?.status === 'paid') {
-   text = p.refund_status === 'refunded' ? 'Payment refunded.' : `Paid ${day(p.paid_at)}.` + (p.refund_status === 'partial' ? ` ${money(p.refunded_cents)} was refunded.` : '');
-   buttons = (!worker && !b.reviewed ? `<button class="btn small" data-action="askReview" data-job="${esc(b.job_id)}" data-worker="${esc(b.worker_id)}">Leave a review</button>` : '') + report;
+   text = p.refund_status === 'refunded' ? (worker ? 'This job was refunded to the customer.' : `${money(p.refunded_cents + p.booking_fee_refunded_cents)} was refunded.`) : `Paid ${day(p.paid_at)}.` + (p.refund_status === 'partial' ? ` ${money(p.refunded_cents)} was refunded.` : '');
+   if (worker && p.refund_status !== 'refunded') text += ' ' + paidOut(p);
+   buttons = (worker ? '' : act('receipt', 'View receipt', 'secondary')) + (!worker && !b.reviewed ? `<button class="btn small" data-action="askReview" data-job="${esc(b.job_id)}" data-worker="${esc(b.worker_id)}">Leave a review</button>` : '') + report;
   }
  }
  return `<article class="job"><div class="jobtop"><div><h3>${esc(b.title)}</h3>
    <div class="meta">${worker ? 'Customer' : 'Worker'}: ${worker ? esc(b.other_name) : `<a href="#worker/${esc(b.worker_id)}">${esc(b.other_name)}</a>`} · ${esc(b.suburb)}
    ${b.other_phone ? ` · <a href="tel:${esc(b.other_phone.replace(/[^+\d]/g, ''))}">${esc(b.other_phone)}</a>` : ''}</div></div>
-   <div class="price">${money(b.amount_cents)}</div></div>
+   <div class="price">${money(worker ? b.amount_cents : b.total_cents)}${b.booking_fee_cents ? `<div class="meta">${money(b.amount_cents)} job + ${money(b.booking_fee_cents)} booking fee</div>` : ''}</div></div>
   ${at >= 0 ? `<ol class="steps">${STEPS.map((s, i) => `<li class="${i <= at ? 'done' : ''}">${s[1]}</li>`).join('')}</ol>` : ''}
   <p>${esc(text)}</p>
   ${worker && p?.net_cents != null && p.status !== 'cancelled' ? `<p class="meta">Commission ${percent(p.commission_rate_bps)}: ${money(p.commission_cents)}${p.gst_cents ? ` + GST ${money(p.gst_cents)}` : ''} · You receive ${money(p.net_cents)}</p>` : ''}
@@ -332,6 +354,7 @@ const pages = {
     </div><div id="results" class="jobs"><p class="muted">Loading jobs…</p></div></div>
    <aside class="side"><h3>How TaskMate works</h3><ol><li>Customers post a job.</li><li>Workers send quotes.</li><li>Customers choose a worker.</li>
     <li>The customer confirms the work is done, then pays online.</li><li>The customer leaves a review.</li></ol>
+    <p class="muted">Customers pay the job price plus a TaskMate booking fee: ${feeRule()}. You always see the total before you book.</p>
     <p><a href="#membership">See worker commission rates</a></p></aside></div>`;
   await drawJobs();
  },
@@ -380,7 +403,7 @@ const pages = {
   const tasks = [
    ...open.filter(quotesWaiting).map(j => [`Compare ${count(quotesWaiting(j), 'quote')}`, j.title, '#job/' + j.id]),
    ...bookings.filter(b => b.stage === 'awaiting_confirmation').map(b => ['Check the work and confirm it is done', b.title, link]),
-   ...bookings.filter(b => b.stage === 'completed' && b.payment?.status === 'pending').map(b => [`Pay ${money(b.amount_cents)}`, b.title, link]),
+   ...bookings.filter(b => b.stage === 'completed' && b.payment?.status === 'pending').map(b => [`Pay ${money(b.total_cents)}`, b.title, link]),
    ...bookings.filter(b => b.stage === 'completed' && b.payment?.status === 'paid' && !b.reviewed).map(b => ['Leave a review', b.title, link])
   ];
   const box = (label, value, href) => `<a class="box" href="${href}"><span class="muted">${label}</span><span class="big">${value}</span></a>`;
@@ -407,15 +430,16 @@ const pages = {
   let side = '';
   if (mine) {
    side = `<div class="panel"><h2>Quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
-     <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents)}</div></div>
+     <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents + q.booking_fee_cents)}<div class="meta">total</div></div></div>
+     <p class="meta">${money(q.amount_cents)} job price + ${money(q.booking_fee_cents)} TaskMate booking fee</p>
      <p>${esc(q.message)}</p><div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile</a>
-     ${job.status === 'open' && q.status === 'pending' ? `<button class="btn" data-action="acceptQuote" data-id="${esc(q.id)}">Accept quote</button>`
+     ${job.status === 'open' && q.status === 'pending' ? `<button class="btn" data-action="askAcceptQuote" data-id="${esc(q.id)}" data-price="${q.amount_cents}" data-fee="${q.booking_fee_cents}" data-name="${esc(q.worker.name)}">Accept quote</button>`
       : `<span class="tag ${q.status === 'accepted' ? 'green' : 'grey'}">${q.status === 'accepted' ? 'Accepted' : q.status === 'declined' ? 'Not chosen' : 'Pending'}</span>`}</div></article>`).join('')
      : empty('No quotes yet. Workers can see your job now.')}</div></div>`;
   } else if (job.status === 'open' && isWorker()) {
    side = own?.status === 'declined' ? '<div class="panel"><p>The customer declined your quote on this job.</p></div>' : `<div class="panel"><h2>${own?.status === 'pending' ? 'Change your quote' : 'Send a quote'}</h2>
     <form data-form="quote"><input type="hidden" name="job" value="${esc(id)}">
-     <label for="amount">Your total price (AUD) *</label><input id="amount" name="amount" type="number" min="5" max="100000" step="0.01" required value="${own?.status === 'pending' ? own.amount_cents / 100 : ''}">
+     <label for="amount">Your total price (AUD) *</label><input id="amount" name="amount" type="number" min="${pricing.min_job_cents / 100}" max="100000" step="0.01" required value="${own?.status === 'pending' ? own.amount_cents / 100 : ''}">
      <p class="meta" id="quotenet" aria-live="polite"></p>
      <label for="message">Message to the customer *</label><textarea id="message" name="message" rows="4" required minlength="5" maxlength="1500">${esc(own?.status === 'pending' ? own.message : '')}</textarea>
      ${formEnd(own?.status === 'pending' ? 'Update quote' : 'Send quote')}</form>
@@ -496,7 +520,7 @@ const pages = {
      <div><div class="muted">Your share</div><div class="big">${money(d.totals.paid_cents - d.totals.commission_cents - d.totals.gst_cents)}</div></div></div>
     ${d.totals.waiting_cents ? `<p>${money(d.totals.waiting_cents)} more is waiting for customers to pay.</p>` : ''}
     ${paid.length ? `<div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th><th class="num">Price</th><th class="num">Rate</th><th class="num">Commission</th>${paid.some(b => b.payment.gst_cents) ? '<th class="num">GST</th>' : ''}<th class="num">You receive</th></tr></thead><tbody>${
-     paid.map(b => `<tr><td>${esc(b.title)}<div class="meta">${day(b.completed_at)}</div></td><td>${b.payment.refund_status === 'refunded' ? 'Refunded' : b.payment.status === 'paid' ? 'Paid' : 'Waiting for payment'}</td><td class="num">${money(b.amount_cents)}</td><td class="num">${percent(b.payment.commission_rate_bps)}</td><td class="num">${money(b.payment.commission_cents)}</td>${paid.some(x => x.payment.gst_cents) ? `<td class="num">${money(b.payment.gst_cents)}</td>` : ''}<td class="num">${money(b.payment.net_cents)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Completed jobs appear here.</p>'}</div>`;
+     paid.map(b => `<tr><td>${esc(b.title)}<div class="meta">${day(b.completed_at)}</div></td><td>${b.payment.refund_status === 'refunded' ? 'Refunded' : b.payment.status === 'paid' ? `Paid<div class="meta">${paidOut(b.payment)}</div>${b.payment.transfer_id ? `<div class="meta">Transfer ${esc(b.payment.transfer_id)}</div>` : ''}` : 'Waiting for payment'}</td><td class="num">${money(b.amount_cents)}</td><td class="num">${percent(b.payment.commission_rate_bps)}</td><td class="num">${money(b.payment.commission_cents)}</td>${paid.some(x => x.payment.gst_cents) ? `<td class="num">${money(b.payment.gst_cents)}</td>` : ''}<td class="num">${money(b.payment.net_cents)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Completed jobs appear here.</p>'}</div>`;
   drawPayouts();
  },
 
@@ -520,7 +544,7 @@ const pages = {
       ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership">Cancel membership</button>'}` : ''}
     ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="worker">Create a free account</button>' : !isWorker() ? `<p class="muted">Activate worker access on this account to join.</p>${activateButton('worker')}` : ''}</section>
    ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
-     d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+     d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded',disputed:'Disputed'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
    <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of each job after the customer pays. No job, no fee.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
  },
 
@@ -557,10 +581,14 @@ async function drawPayouts() {
  let html;
  try {
   const s = await api('payouts/status');
-  html = s.ready ? '<div class="notice">Your payout account is ready. Your share of each job goes to it when the customer pays.</div><button class="btn small secondary" data-action="startPayouts">Update payout details</button>'
+  html = s.ready ? '<div class="notice">Your payout account is ready. Your share of each job goes to it when the customer pays, and Stripe then sends it to your bank.</div><button class="btn small secondary" data-action="startPayouts">Update payout details</button>'
    : `<p>${s.started ? 'Stripe still needs some details before you can be paid.' : 'Customers pay online through Stripe. Set up a payout account so your share can reach your bank.'}</p>
       <button class="btn" data-action="startPayouts">${s.started ? 'Finish payout setup' : 'Set up payouts'}</button><p class="muted">Stripe checks your identity and bank details. TaskMate does not see them.</p>`;
  } catch (error) { html = `<div class="error">${esc(error.message)}</div>`; }
+ const STATUS = {paid:'Sent', in_transit:'On its way', pending:'On its way', failed:'Failed', canceled:'Cancelled'};
+ const payouts = await ok(db.from('worker_payouts').select('*').order('created_at', {ascending:false}).limit(20)).catch(() => []);
+ if (payouts.length) html += `<h3>Payments to your bank</h3><div class="tablewrap"><table><thead><tr><th>Arrives</th><th>Status</th><th class="num">Amount</th><th>Reference</th></tr></thead><tbody>${
+  payouts.map(p => `<tr><td>${day(p.arrival_date)}</td><td>${STATUS[p.status] || esc(p.status)}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}${p.livemode ? '' : ' <span class="tag grey">Test</span>'}</td><td class="num">${money(p.amount_cents)}</td><td class="meta">${esc(p.id)}</td></tr>`).join('')}</tbody></table></div>`;
  if ($('payouts')) $('payouts').innerHTML = html;
 }
 
@@ -605,6 +633,18 @@ function showQuoteNet() {
 const change = (name, message, args = d => ({p_booking:d.id})) => async d => {
  await rpc(name, args(d)); closeModal(); await draw(); say(message);
 };
+const findBooking = async id => {
+ const booking = (await rpc('my_bookings')).find(b => b.id === id);
+ if (!booking) throw new Error('We could not find that booking.');
+ return booking;
+};
+function showReceipt(b, heading) {
+ const p = b.payment, back = p.refunded_cents + p.booking_fee_refunded_cents;
+ openModal(`<h2>${heading}</h2><p>${esc(b.title)}<br><span class="muted">Work done by ${esc(b.other_name)} · Paid ${day(p.paid_at)}</span></p>${priceLines(b.amount_cents, b.booking_fee_cents)}
+  ${back ? `<p><strong>${money(back)}</strong> has been refunded.</p>` : ''}<p class="meta">Payment reference: ${esc(p.reference)}</p>
+  ${/^https:\/\//.test(p.receipt_url || '') ? `<a class="btn secondary" href="${esc(p.receipt_url)}" target="_blank" rel="noopener">Open Stripe receipt</a>` : ''}
+  <button class="btn" data-action="closeModal">Done</button>`);
+}
 const go = async path => { location.href = (await api(...path)).url; };
 
 const actions = {
@@ -623,7 +663,10 @@ const actions = {
   await loadAccount();
   await visit('browse', 'You have logged out.');
  },
- acceptQuote: async d => { await rpc('accept_quote', {p_quote:d.id}); await visit('bookings/customer', 'Quote accepted. The worker now needs to accept the job.'); },
+ askAcceptQuote: d => openModal(`<h2>Accept this quote</h2><p>${esc(d.name)} will be asked to accept the job. You pay nothing now. You pay after you confirm the work is done.</p>
+  ${priceLines(Number(d.price), Number(d.fee))}<p class="muted">The booking fee pays for TaskMate’s service: finding and comparing workers, managing the booking and help if something goes wrong. It is the same however you pay.</p>
+  <div class="formerror"></div><button class="btn" data-action="acceptQuote" data-id="${esc(d.id)}" data-total="${Number(d.price) + Number(d.fee)}">Accept for ${money(Number(d.price) + Number(d.fee))}</button>`),
+ acceptQuote: async d => { await rpc('book_quote', {p_quote:d.id, p_total_cents:Number(d.total)}); await visit('bookings/customer', 'Quote accepted. The worker now needs to accept the job.'); },
  withdrawQuote: change('withdraw_quote', 'Your quote was withdrawn.', d => ({p_quote:d.id})),
  async editJob(d) {
   const job = await ok(db.from('jobs').select('*').eq('id', d.id).single());
@@ -637,6 +680,13 @@ const actions = {
  startJob: change('start_booking', 'Job started.'),
  markDone: change('mark_booking_done', 'Marked as done. The customer has been asked to confirm.'),
  confirmDone: change('confirm_booking_done', 'Thanks for confirming. You can pay for the job now.'),
+ async askPay(d) {
+  const b = await findBooking(d.id);
+  openModal(`<h2>Review and pay</h2><p>${esc(b.title)}<br><span class="muted">Work done by ${esc(b.other_name)}</span></p>${priceLines(b.amount_cents, b.booking_fee_cents)}
+   <p class="muted">You pay on Stripe’s secure page in Australian dollars. TaskMate never sees your card number.</p><div class="formerror"></div>
+   <button class="btn" data-action="payJob" data-id="${esc(b.id)}">Continue to pay ${money(b.total_cents)}</button>`);
+ },
+ async receipt(d) { showReceipt(await findBooking(d.id), 'Your receipt'); },
  payJob: d => go(['jobs/pay', {bookingId:d.id}]),
  askCancel: d => openModal(`<h2>Cancel booking</h2><form data-form="cancelBooking"><input type="hidden" name="id" value="${esc(d.id)}"><label for="reason">Reason</label><select id="reason" name="reason"><option value="plans_changed">My plans changed</option><option value="worker_unavailable">The worker did not turn up or cannot do it</option><option value="other">Another reason</option></select><label for="note">Details (optional)</label><textarea id="note" name="note" rows="3" maxlength="800"></textarea>${formEnd('Cancel booking')}</form>`),
  reportProblem: d => openModal(`<h2>Report a problem</h2><p>TaskMate will review what happened. The booking is paused until then.</p><form data-form="dispute"><input type="hidden" name="id" value="${esc(d.id)}"><label for="why">What went wrong? *</label><textarea id="why" name="reason" rows="5" required minlength="10" maxlength="2000"></textarea>${formEnd('Send report')}</form>`),
@@ -728,6 +778,7 @@ listen(actions, forms);
 let typing;
 document.addEventListener('input', event => {
  if (event.target.id === 'amount') showQuoteNet();
+ if (event.target.id === 'budget') $('budgettotal').textContent = budgetNote(Math.round(Number(event.target.value) * 100));
  const name = event.target.dataset.filter;
  if (!name) return;
  filters[name] = event.target.value.trim();
@@ -763,7 +814,8 @@ async function draw() {
  const view = document.createElement('div');
  view.id = 'view'; view.className = 'single'; view.innerHTML = '<p class="muted">Loading…</p>';
  $('view').replaceWith(view);
- try { await pages[name](view, id); } catch (error) {
+ // Every price needs these numbers, so nothing is drawn without them.
+ try { await loadPricing(); await pages[name](view, id); } catch (error) {
   view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`;
  }
  scrollTo(0, scroll);
@@ -786,10 +838,17 @@ async function afterCheckout() {
  if (membership === 'cancelled' || payment === 'cancelled') return say('Checkout was closed. You have not been charged.');
  if (membership !== 'success' && payment !== 'success') return;
  say('Thanks. Waiting for Stripe to confirm your payment…');
+ const id = query.get('booking');
  for (let i = 0; i < 15 && user; i++) {
-  const done = membership ? (await rpc('worker_dashboard')).professional
-   : (await rpc('my_bookings')).filter(b => b.role === 'customer' && b.stage === 'completed').every(b => b.payment?.status !== 'pending');
-  if (done) { await draw(); return say(membership ? 'Payment confirmed. Welcome to TaskMate Professional!' : 'Payment confirmed. Thank you!'); }
+  if (membership) {
+   if (i % 3 === 0) await api('membership/confirm').catch(error => console.error(error));
+   if ((await rpc('worker_dashboard')).professional) { await draw(); return say('Payment confirmed. Welcome to TaskMate Professional!'); }
+  } else {
+   // Asks our server, which asks Stripe. The address in the browser is never proof of payment.
+   const {status} = await api('jobs/confirm', {bookingId:id}).catch(error => { console.error(error); return {}; });
+   if (status === 'paid') { await draw(); say('Payment confirmed. Thank you!'); return showReceipt(await findBooking(id), 'Payment confirmed'); }
+   if (status === 'cancelled') { await draw(); return say('This job was cancelled, so your payment is being returned to your card.', 'warn'); }
+  }
   await new Promise(r => setTimeout(r, 2000));
  }
  say('Stripe has not confirmed your payment yet. This page updates once it does, so please check back soon.', 'warn');

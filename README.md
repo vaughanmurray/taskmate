@@ -40,11 +40,26 @@ One email address and password covers hiring and working. The switch at the top 
 - **Completion rate:** finished jobs against finished jobs plus jobs the worker cancelled or left overdue. Customer cancellations do not count against the worker.
 - **Dropping a tier:** a worker who falls below their tier has 30 days to recover.
 - **TaskMate Professional – Gold:** $179 a month or $1,790 a year. The lowest rate that applies is used. Rates are never added.
-- **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission.
+- **Booking fee:** customers pay the job price plus 3%, minimum $2. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays. The numbers are in `platform_settings` and fixed on each booking when the quote is accepted.
+- **Lowest job price:** $20 (`min_job_cents`). Below about $12 a job can cost more in Stripe fees than TaskMate earns.
+- **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission, and as already included in the booking fee.
+
+## How money moves
+
+1. The customer confirms the job is done, then pays the job price and booking fee on Stripe's page.
+2. Stripe sends the worker exactly their share in the same step. TaskMate keeps the rest and pays Stripe's fees from it.
+3. The webhook, the return page and `check-payments` (hourly) can each record the payment. Recording it twice does nothing.
+4. Refunds come off the job price first, then the booking fee. The worker's part is taken back in proportion.
+5. While a bank disputes a payment the worker's share is taken back. It is sent again if the dispute is won.
+6. `worker_transfers` lists every amount sent to or taken back from a worker. `worker_payouts` lists what reached their bank.
+7. Membership payments are recorded the same three ways: webhook, return page and hourly check.
+8. If moving money fails, the reason shows in Admin > Job payments and it is tried again every hour.
 
 ## Settings
 
-Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVE_APPROVED`.
+
+`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production uses the live pair; every other context uses the test pair.
 
 ## Email
 
@@ -52,8 +67,11 @@ Confirmation and password emails are sent by Supabase, not by this website, so N
 
 ## Daily tier review
 
-`review-tiers` runs at 2:00 am Brisbane time. Two Netlify projects build this repository, so it only runs on the project whose ID is in `MAIN_PROJECT` in `netlify/functions/review-tiers.mts`. Change that ID if TaskMate moves to another Netlify project. Running the review twice does no harm.
+`review-tiers` runs at 2:00 am Brisbane time. Two Netlify projects build this repository, so scheduled work only runs on the project whose ID is in `MAIN_PROJECT` in `netlify/lib/server.mts`. Change that ID if TaskMate moves to another Netlify project. Running the review twice does no harm.
 
 ## Test and live payments
 
 Live Stripe keys are refused unless `STRIPE_LIVE_APPROVED` is `true`. After switching keys, an administrator must also change the payment mode in Admin > Settings. Test and live records are kept apart.
+The switch to live is refused until Stripe has approved the account, Connect is on, and the live webhook is complete.
+
+The webhook address is `https://taskmate-8ege.netlify.app/api/stripe/webhook`. It needs these events: `checkout.session.completed`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.

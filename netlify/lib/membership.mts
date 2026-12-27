@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import type { SupabaseClient, User } from '@supabase/supabase-js'
-import { run } from './server.mts'
+import { protectLive, run } from './server.mts'
 
 export type Interval = 'month' | 'year'
 
@@ -61,6 +61,7 @@ export async function findOrCreateCustomer(
     db.from('stripe_customers').select('stripe_customer_id').eq('user_id', user.id).eq('livemode', livemode).maybeSingle(),
   )
   if (saved) return saved.stripe_customer_id
+  await protectLive(db, 'stripe_customers', 'user_id', user.id, livemode)
   const customer = await stripe.customers.create(
     { email: user.email, name, metadata: { taskmate_user_id: user.id } },
     { idempotencyKey: `taskmate-customer-${user.id}` },
@@ -111,6 +112,11 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
   if (!paid && intentId) {
     failure = (await stripe.paymentIntents.retrieve(intentId)).last_payment_error?.message ?? 'The payment did not go through.'
   }
+  let fee = 0
+  if (paid && intentId) {
+    const { latest_charge: charge } = await stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge.balance_transaction'] })
+    fee = ((charge as Stripe.Charge | null)?.balance_transaction as Stripe.BalanceTransaction | null)?.fee ?? 0
+  }
   const periods = invoice.lines.data.map((line) => line.period)
   await run(
     db.rpc('svc_membership_invoice', {
@@ -126,4 +132,38 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
       p_url: invoice.hosted_invoice_url ?? null,
     }),
   )
+  if (fee) await run(db.from('membership_payments').update({ stripe_fee_cents: fee }).eq('stripe_invoice_id', invoice.id))
+}
+
+/**
+ * Asks Stripe for membership payments the webhook missed and records them.
+ * Payments already recorded as paid are left alone, so a refunded or disputed one is never switched back on.
+ */
+export async function catchUpInvoices(stripe: Stripe, db: SupabaseClient, which: { customer: string } | { created: { gte: number } }) {
+  const invoices = (await stripe.invoices.list({ ...which, limit: 100 }).autoPagingToArray({ limit: 1000 }))
+    .filter((i) => isProfessional(i.parent?.subscription_details?.metadata))
+    .filter((i) => i.status === 'paid' || (i.status === 'open' && i.attempt_count > 0))
+    .reverse() // Oldest first, so the newest state is saved last.
+  let saved = 0
+  for (let at = 0; at < invoices.length; at += 50) {
+    const batch = invoices.slice(at, at + 50)
+    const userOf = (i: Stripe.Invoice) => i.parent!.subscription_details!.metadata!.user_id
+    const [rows, members] = await Promise.all([
+      run(db.from('membership_payments').select('stripe_invoice_id, paid_at').in('stripe_invoice_id', batch.map((i) => i.id))),
+      run(db.from('profiles').select('id').in('id', [...new Set(batch.map(userOf))])),
+    ])
+    for (const invoice of batch) {
+      const row = rows.find((r) => r.stripe_invoice_id === invoice.id)
+      const paid = invoice.status === 'paid'
+      if (row && (row.paid_at || !paid)) continue
+      if (!members.some((m) => m.id === userOf(invoice))) continue
+      try {
+        await saveInvoice(stripe, db, invoice, paid)
+        saved++
+      } catch (error) {
+        console.error('Membership payment', invoice.id, error) // One bad record must not stop the others.
+      }
+    }
+  }
+  return saved
 }

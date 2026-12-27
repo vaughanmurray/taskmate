@@ -21,7 +21,7 @@ export async function refreshAccount(stripe: Stripe, db: SupabaseClient, workerI
       payouts_enabled: ready,
       details_submitted: needs === 0,
       updated_at: new Date().toISOString(),
-    }).eq('worker_id', workerId),
+    }).eq('worker_id', workerId).eq('livemode', livemode),
   )
   return { id: account.id, ready, needs }
 }

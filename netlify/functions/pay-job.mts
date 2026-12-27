@@ -1,6 +1,12 @@
 import type { Config } from '@netlify/functions'
+import type Stripe from 'stripe'
 import { database, endpoint, HttpError, requireSameMode, requireUser, run, stripeClient } from '../lib/server.mts'
 import { refreshAccount } from '../lib/connect.mts'
+import { recordJobPayment, transferGroup } from '../lib/payments.mts'
+
+const line = (name: string, amount: number) => ({
+  quantity: 1, price_data: { currency: 'aud', unit_amount: amount, product_data: { name } },
+})
 
 export default endpoint(async (req) => {
   const db = database()
@@ -22,7 +28,14 @@ export default endpoint(async (req) => {
   if (payment.stripe_checkout_session_id && payment.livemode === livemode) {
     const existing = await stripe.checkout.sessions.retrieve(payment.stripe_checkout_session_id)
     if (existing.status === 'open') return { url: existing.url }
-    if (existing.status === 'complete') throw new HttpError(409, 'Your payment is being confirmed. Refresh in a moment.')
+    if (existing.status === 'complete') {
+      await recordJobPayment(stripe, db, existing)
+      const now = await run(db.from('payments').select('status').eq('id', payment.id).single())
+      if (now.status !== 'pending') throw new HttpError(409, 'This job has already been paid. Refresh to see it.')
+      // Still pending means it was refunded because of a reported problem. That is settled now, so a new checkout is fine.
+      const intent = await stripe.paymentIntents.retrieve(existing.payment_intent as string, { expand: ['latest_charge'] })
+      if (!(intent.latest_charge as Stripe.Charge | null)?.refunded) throw new HttpError(409, 'Your payment is being confirmed. Refresh in a moment.')
+    }
   }
 
   const account = await refreshAccount(stripe, db, booking.worker_id, livemode)
@@ -36,24 +49,22 @@ export default endpoint(async (req) => {
       customer_email: user.email,
       client_reference_id: user.id,
       allowed_payment_method_types: ['card'],
+      wallet_options: { link: { display: 'never' } }, // Its pre-ticked "save my details" box blocks paying until a phone number is typed.
       adaptive_pricing: { enabled: false }, // Everyone is charged in Australian dollars.
-      line_items: [{
-        quantity: 1,
-        price_data: {
-          currency: 'aud',
-          unit_amount: payment.amount_cents,
-          product_data: { name: `TaskMate job: ${(booking.jobs as { title: string }).title}` },
-        },
-      }],
+      line_items: [
+        line(`TaskMate job: ${(booking.jobs as { title: string }).title}`, payment.amount_cents),
+        ...(payment.booking_fee_cents ? [line('TaskMate booking fee', payment.booking_fee_cents)] : []),
+      ],
       metadata,
       payment_intent_data: {
         metadata,
         capture_method: 'automatic', // Stripe's fee is then known when the payment is recorded. The default works it out later.
-        // Stripe keeps TaskMate's commission (plus any GST on it) and sends the rest to the worker.
-        application_fee_amount: payment.commission_cents + payment.gst_cents,
-        transfer_data: { destination: account.id },
+        receipt_email: user.email,
+        // The worker is sent exactly their share. TaskMate keeps its commission and the booking fee, and pays Stripe from those.
+        transfer_data: { destination: account.id, amount: payment.worker_payout_cents },
+        transfer_group: transferGroup(payment.id),
       },
-      success_url: `${origin}/?payment=success#bookings/customer`,
+      success_url: `${origin}/?payment=success&booking=${booking.id}#bookings/customer`,
       cancel_url: `${origin}/?payment=cancelled#bookings/customer`,
     },
     { idempotencyKey: `taskmate-job-${payment.id}-${payment.stripe_checkout_session_id ?? 'first'}` },
