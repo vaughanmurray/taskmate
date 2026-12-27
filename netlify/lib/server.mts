@@ -16,13 +16,18 @@ export function database(): SupabaseClient {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
 }
 
-/** Live keys are refused until STRIPE_LIVE_APPROVED is set to "true" on purpose. */
+/** Live keys are refused until STRIPE_LIVE_APPROVED is set to "true" on purpose, and always outside the published website. */
 export function stripeClient(): { stripe: Stripe; livemode: boolean } {
   const key = Netlify.env.get('STRIPE_SECRET_KEY')
   if (!key) throw new HttpError(503, 'Payments are not set up yet.')
   const livemode = /^(sk|rk)_live_/.test(key)
   if (livemode && Netlify.env.get('STRIPE_LIVE_APPROVED') !== 'true') {
     throw new HttpError(503, 'Live payments have not been approved yet.')
+  }
+  // Previews share this project's settings, so without this a test on a preview could charge a real card.
+  const deploy = Netlify.context?.deploy?.context
+  if (livemode && deploy && deploy !== 'production') {
+    throw new HttpError(503, 'Live payments only work on the published TaskMate website, not on a preview.')
   }
   return { stripe: new Stripe(key, { maxNetworkRetries: 2 }), livemode }
 }
