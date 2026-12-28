@@ -72,7 +72,7 @@ Confirmation and password emails are sent by Supabase, not by this website, so N
 
 ## Test and live payments
 
-Live Stripe keys are refused unless `STRIPE_LIVE_APPROVED` is `true`. After switching keys, an administrator must also change the payment mode in Admin > Settings. Test and live records are kept apart.
+Live Stripe keys are refused unless `STRIPE_LIVE_APPROVED` is `true`, and are always refused on previews. New keys only take effect on the next production deploy. After switching keys, an administrator must also change the payment mode in Admin > Settings. Test and live records are kept apart.
 The switch to live is refused until Stripe has approved the account, Connect is on, and the live webhook is complete.
 
 The webhook address is `https://taskmate-8ege.netlify.app/api/stripe/webhook`. It needs these events: `checkout.session.completed`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
