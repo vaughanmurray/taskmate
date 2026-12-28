@@ -5,8 +5,8 @@
 --   2. Checks a worker's tier just before the commission on a job is fixed, so a grace period that has ended always counts.
 -- What stays the same: every rate, requirement and price. private.commission_bps already gives a paid member 14%, or 11.9% on Platinum.
 --   No account, booking, review, payment, membership or Stripe record is changed.
--- If you do not run it: rates are still right, except that a job confirmed between the end of a grace period and the next daily
---   review (2 am Brisbane) keeps the old tier's rate. The website works with or without it.
+-- If you do not run it: rates are still right, except that a job confirmed, or a dispute resolved as completed,
+--   between the end of a grace period and the next daily review (2 am Brisbane) keeps the old tier's rate. The website works with or without it.
 -- Before running it: make a backup. See docs/database.md.
 -- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed. It does not need files 1 to 3.
 -- How to undo it: run undo/4_gold_membership_protection_undo.sql.
@@ -14,10 +14,11 @@
 begin;
 set local lock_timeout = '5s';
 
--- Stop if either function is not the version this was written for.
+-- Stop if any of these functions is not the version this was written for.
 do $check$ begin
   if (select md5(prosrc) from pg_proc where oid = 'private.review_worker(uuid,boolean)'::regprocedure) <> '1471fe4b5de00f9bfd28dfe7bc753846'
-    or (select md5(prosrc) from pg_proc where oid = 'public.confirm_booking_done(uuid)'::regprocedure) <> '44b0fdd80d68396400c722f6d859953e' then
+    or (select md5(prosrc) from pg_proc where oid = 'public.confirm_booking_done(uuid)'::regprocedure) <> '44b0fdd80d68396400c722f6d859953e'
+    or (select md5(prosrc) from pg_proc where oid = 'public.admin_resolve_dispute(uuid,text,text)'::regprocedure) <> '10bff645570050e38be68069e8623b76' then
     raise exception 'Stopped. Nothing was changed. The tier rules on this database are not the version that was reviewed.';
   end if;
 end $check$;
@@ -80,6 +81,31 @@ begin
   -- Reviewed first, so a grace period that has just ended counts for this job. The daily review could be hours away.
   perform private.review_worker(b.worker_id);
   perform private.create_payment(b.id);
+end $$;
+
+create or replace function public.admin_resolve_dispute(p_dispute uuid, p_resolution text, p_note text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare a uuid := private.require_admin(); d public.disputes; b public.bookings;
+begin
+  if p_resolution not in ('completed','worker_fault','excluded') then raise exception 'Choose how the dispute ends.'; end if;
+  update public.disputes set status = 'resolved', resolution = p_resolution, resolution_note = p_note, resolved_by = a, resolved_at = now()
+    where id = p_dispute and status = 'open' returning * into d;
+  if not found then raise exception 'This dispute is already resolved.'; end if;
+  if p_resolution = 'completed' then
+    update public.bookings set stage = 'completed', completed_at = coalesce(completed_at, now()), outcome = 'completed', outcome_at = now()
+      where id = d.booking_id returning * into b;
+    update public.jobs set status = 'completed', updated_at = now() where id = b.job_id;
+    -- Reviewed first here too, because the grace period can end while the dispute is open.
+    perform private.review_worker(b.worker_id);
+    perform private.create_payment(b.id);
+  else
+    update public.bookings set stage = 'cancelled', cancelled_at = now(), cancelled_by = 'admin', cancel_reason = 'Dispute resolved',
+      outcome = p_resolution, outcome_at = now() where id = d.booking_id returning * into b;
+    update public.jobs set status = 'cancelled', cancelled_at = now(), updated_at = now() where id = b.job_id;
+    update public.payments set status = 'cancelled', updated_at = now() where booking_id = b.id and status = 'pending';
+    perform private.review_worker(b.worker_id);
+  end if;
+  perform private.log_admin('resolve_dispute', p_dispute::text, jsonb_build_object('resolution', p_resolution, 'note', p_note));
 end $$;
 
 commit;
