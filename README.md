@@ -12,6 +12,8 @@ An Australian local job marketplace. Customers post jobs, workers quote, and the
 | Payments and memberships | `netlify/functions/` and `netlify/lib/` |
 | Accounts, data and photos | Supabase. Changes are in `supabase/migrations/` |
 
+The live database also has `20261227152657_messages_and_moderation`, which is not in this repository yet. `20261228064250_two_way_reviews_and_worker_details.sql` needs it first.
+
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/migrations/`.
 `supabase/needs-approval/` holds changes that have not been run. Each file says what it does and how to undo it.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
@@ -32,6 +34,16 @@ One email address and password covers hiring and working. The switch at the top 
 - Job posts, profiles, quotes and reviews are refused if they contain the writer's full name. Job posts and reviews are also refused if they contain a phone number or email address.
 - Administrators are listed in `admin_users`. `role` never gives administrator access.
 - The two scripts in `supabase/applied/` must be on any new copy of the database before the website is used with it. Without them, full names are shown.
+
+## Worker profiles and reviews
+
+- TaskMate does not ask for, show or promote workers' own businesses or websites. The old `business_name` and `website` columns are kept but the website does not use them.
+- Customers see services, experience, qualifications, licences, certificates, insurance, job history and reviews on a worker's profile, and a summary on each quote before they accept it.
+- Qualifications, licences and insurance are in `worker_credentials`. Numbers and documents are private to the worker and administrators. Documents are in the private `worker-documents` bucket. Expired and declined entries are not shown.
+- "Document seen by TaskMate" means an administrator looked at the document in Admin > Worker documents. It is not a check with whoever issued it.
+- The customer and the worker can each review a booking once, after it is completed and paid for through TaskMate. `private.check_review` enforces this on every new review. A review cannot be edited or moved to another booking.
+- Anyone can read reviews of workers. Reviews of customers can be read by that customer and by workers they have booked. Other workers see only the customer's star rating on a job.
+- Members report reviews. Administrators hide, restore or keep them in Admin > Reviews. Hiding never deletes, and every decision is in the activity log.
 
 ## Rules
 
