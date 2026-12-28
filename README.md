@@ -12,9 +12,9 @@ An Australian local job marketplace. Customers post jobs, workers quote, and the
 | Payments and memberships | `netlify/functions/` and `netlify/lib/` |
 | Accounts, data and photos | Supabase. Changes are in `supabase/migrations/` |
 
-The live database also has `20261227152657_messages_and_moderation`, which is not in this repository yet. `20261228064250_two_way_reviews_and_worker_details.sql` needs it first.
+The whole database can be rebuilt from this repository. `docs/database.md` explains that, backups, rollback and the tests.
 
-`schema.sql` is the first draft of the database and is out of date. Use `supabase/migrations/`.
+`schema.sql` is the first draft of the database and is out of date. Use `supabase/baseline/` and `supabase/migrations/`.
 `supabase/needs-approval/` holds changes that have not been run. Each file says what it does and how to undo it.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
@@ -62,17 +62,31 @@ One email address and password covers hiring and working. The switch at the top 
 1. The customer confirms the job is done, then pays the job price and booking fee on Stripe's page.
 2. Stripe sends the worker exactly their share in the same step. TaskMate keeps the rest and pays Stripe's fees from it.
 3. The webhook, the return page and `check-payments` (hourly) can each record the payment. Recording it twice does nothing.
+   The hourly check also asks Stripe for its recent messages and handles any that never arrived, including refunds and chargebacks.
 4. Refunds come off the job price first, then the booking fee. The worker's part is taken back in proportion.
 5. While a bank disputes a payment the worker's share is taken back. It is sent again if the dispute is won.
 6. `worker_transfers` lists every amount sent to or taken back from a worker. `worker_payouts` lists what reached their bank.
 7. Membership payments are recorded the same three ways: webhook, return page and hourly check.
 8. If moving money fails, the reason shows in Admin > Job payments and it is tried again every hour.
+9. A refund is only called sent once Stripe confirms it. Pressing it twice sends one refund. A failed attempt can be tried again, except on a card whose bank refused a refund: Stripe blocks that card, so pay the customer another way and press "Paid another way".
+
+## When a Gold membership ends
+
+- Cancelling keeps the paid time and stops the next charge. If a payment is overdue it ends straight away, because Stripe would otherwise keep trying the card.
+- A full refund or a lost chargeback ends the membership in Stripe and its benefits. A message that arrives late cannot bring it back.
+- Suspending an account stops its membership renewing. Suspended members can still see and cancel it. The hourly check repeats this if it was missed.
 
 ## Settings
 
 Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVE_APPROVED`.
 
 `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production uses the live pair; every other context uses the test pair.
+
+## Previews
+
+Preview addresses contain `--`. They never connect to the live database: `public/config.js` leaves it out of the pages and `netlify/lib/server.mts` refuses it on the server. Live Stripe keys are refused too. So a preview shows the pages and layout, but nobody can log in.
+
+To make previews fully usable, create a second free Supabase project, build it with `docs/database.md`, put its address and publishable key in `TEST` in `public/config.js`, add the address to `Content-Security-Policy` in `netlify.toml`, and set the three `SUPABASE_*` settings for preview contexts only.
 
 ## Email
 
@@ -87,4 +101,6 @@ Confirmation and password emails are sent by Supabase, not by this website, so N
 Live Stripe keys are refused unless `STRIPE_LIVE_APPROVED` is `true`, and are always refused on previews. New keys only take effect on the next production deploy. After switching keys, an administrator must also change the payment mode in Admin > Settings. Test and live records are kept apart.
 The switch to live is refused until Stripe has approved the account, Connect is on, and the live webhook is complete.
 
-The webhook address is `https://taskmate-8ege.netlify.app/api/stripe/webhook`. It needs these events: `checkout.session.completed`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
+The webhook address is `https://taskmate-8ege.netlify.app/api/stripe/webhook`. It needs these events: `checkout.session.completed`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`. The list in `netlify/lib/events.mts` is what Admin > Settings checks against.
+
+There must be no test-mode webhook with this address. Test messages belong on a preview.

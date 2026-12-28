@@ -9,10 +9,18 @@ export class HttpError extends Error {
   }
 }
 
+/** The Supabase project that holds real customers. Only the published website may open it. */
+const LIVE_DATABASE = 'ytlycbkgzlckbsxqkkus'
+/** Previews and branch deploys. Unknown counts as published, so a missing value can never stop real payments. */
+const isPreview = () => (Netlify.context?.deploy?.context ?? 'production') !== 'production'
+
 export function database(): SupabaseClient {
   const url = Netlify.env.get('SUPABASE_URL')
   const key = Netlify.env.get('SUPABASE_SERVICE_ROLE_KEY')
   if (!url || !key) throw new HttpError(503, 'The account service is not set up yet.')
+  if (isPreview() && url.includes(LIVE_DATABASE)) {
+    throw new HttpError(503, 'This is a preview. It is not connected to real TaskMate accounts.')
+  }
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
 }
 
@@ -25,8 +33,7 @@ export function stripeClient(): { stripe: Stripe; livemode: boolean } {
     throw new HttpError(503, 'Live payments have not been approved yet.')
   }
   // Previews share this project's settings, so without this a test on a preview could charge a real card.
-  const deploy = Netlify.context?.deploy?.context
-  if (livemode && deploy && deploy !== 'production') {
+  if (livemode && isPreview()) {
     throw new HttpError(503, 'Live payments only work on the published TaskMate website, not on a preview.')
   }
   return { stripe: new Stripe(key, { maxNetworkRetries: 2 }), livemode }
@@ -65,7 +72,8 @@ export function isMainProject(context: Context) {
 
 export type Profile = { id: string; display_name: string; role: string; suspended_at: string | null }
 
-export async function requireUser(req: Request, db: SupabaseClient): Promise<{ user: User; profile: Profile }> {
+/** Suspended accounts are refused, except where the caller lets them in to stop being charged. */
+export async function requireUser(req: Request, db: SupabaseClient, suspendedToo = false): Promise<{ user: User; profile: Profile }> {
   const token = req.headers.get('authorization')?.replace(/^Bearer /i, '')
   if (!token) throw new HttpError(401, 'Please log in first.')
   const { data, error } = await db.auth.getUser(token)
@@ -74,7 +82,7 @@ export async function requireUser(req: Request, db: SupabaseClient): Promise<{ u
     db.from('profiles').select('id, display_name, role, suspended_at').eq('id', data.user.id).maybeSingle(),
   )
   if (!profile) throw new HttpError(403, 'Your profile is missing. Please contact TaskMate support.')
-  if (profile.suspended_at) throw new HttpError(403, 'This account is suspended. Please contact TaskMate support.')
+  if (profile.suspended_at && !suspendedToo) throw new HttpError(403, 'This account is suspended. Please contact TaskMate support.')
   return { user: data.user, profile }
 }
 

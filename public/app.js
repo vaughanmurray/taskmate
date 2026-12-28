@@ -1,5 +1,5 @@
 import { SUPABASE_URL } from './config.js';
-import { $, api, closeModal, day, db, esc, formEnd, listen, money, ok, openModal, percent, rpc, say, today } from './lib.js';
+import { $, api, closeModal, day, db, esc, formEnd, listen, money, ok, openModal, percent, rpc, say, today, unavailable } from './lib.js';
 
 const CATEGORIES = ['Handyman','Cleaning','Gardening','Painting','Delivery','Floor sanding','Moving','Other'];
 const NAME_NOTE = 'Your full name is private. Other people see only your first name and the first letter of your surname, like “Vaughan M.”';
@@ -23,6 +23,8 @@ let profile = null;
 let isAdmin = false;
 
 const isWorker = () => ['worker','both'].includes(profile?.role);
+// A membership in one of these states can still be charged. In the overdue ones Stripe may be retrying the card.
+const OVERDUE = ['past_due','unpaid','paused'], CHARGING = ['active','trialing',...OVERDUE];
 const isCustomer = () => ['customer','both'].includes(profile?.role);
 
 // One account has two dashboards. This only decides what is on screen. The database decides what is allowed.
@@ -86,7 +88,7 @@ function authError(error) {
 
 function showAuth(screen, start) {
  if (!db) {
-  return openModal('<h2>Accounts are unavailable</h2><div class="error">The account service did not load. Refresh the page and try again.</div>');
+  return openModal('<h2>Accounts are unavailable</h2><div class="error">' + unavailable + '</div>');
  }
  if (screen === 'resend') {
   return openModal(`<h2>Get a new confirmation link</h2>
@@ -149,6 +151,17 @@ async function loadAccount() {
 }
 
 // ---------------------------------------------------------------- page frame
+/** All a suspended member can do is see and stop what they are being charged for. */
+async function suspendedPage(view) {
+ const rows = await ok(db.from('professional_subscriptions').select('status, plan_interval, paid_until, current_period_end, cancel_at_period_end').eq('user_id', user.id).order('created_at', {ascending:false}));
+ const s = rows.find(x => CHARGING.includes(x.status));
+ view.innerHTML = `<div class="panel"><h2>Your account is suspended</h2><p>You cannot post, quote, book or buy at the moment. Nothing has been deleted. Please <a href="/contact">contact TaskMate support</a>.</p></div>
+  ${s ? `<div class="panel"><h2>Your Professional Gold membership</h2>${s.cancel_at_period_end
+   ? `<div class="notice">Your ${s.plan_interval === 'year' ? 'annual' : 'monthly'} membership ends on ${day(s.paid_until ?? s.current_period_end)}. You will not be charged again.</div>`
+   : `<div class="warn">${OVERDUE.includes(s.status) ? 'Your last payment did not go through, and Stripe may try your card again.' : `Your ${s.plan_interval === 'year' ? 'annual' : 'monthly'} membership is set to renew on ${day(s.current_period_end)}.`} You can cancel it here.</div>
+    <button class="btn danger" data-action="askCancelMembership" data-now="${OVERDUE.includes(s.status) ? '1' : ''}">Cancel membership</button>`}</div>` : ''}`;
+}
+
 function drawFrame(page) {
  $('accountArea').innerHTML = user
   ? `<span>${esc(profile?.display_name || user.email)}</span>
@@ -569,7 +582,7 @@ const pages = {
 
  async membership(view) {
   const [tiers, d] = await Promise.all([ok(db.from('achievement_tiers').select('*').order('rank')), user && isWorker() ? rpc('worker_dashboard') : null]);
-  const s = d?.subscription, live = s && ['active','past_due','unpaid','paused','trialing'].includes(s.status);
+  const s = d?.subscription, live = s && CHARGING.includes(s.status);
   const status = !live ? '' : s.status === 'past_due' || s.status === 'unpaid'
    ? `<div class="error">Your last membership payment did not go through. Update your card to keep your benefits.</div>`
    : d.professional ? `<div class="notice"><strong>Your membership is active.</strong> ${s.cancel_at_period_end ? `It ends on ${day(s.paid_until)} and will not renew.` : `It renews on ${day(s.current_period_end)}.`}</div>`
@@ -587,7 +600,7 @@ const pages = {
     <p class="muted">This paid membership is not the free Gold tier, which any worker can earn. If your membership ends, you pay the rate of the free tier you have earned.</p>
     <div class="price-switch">${buy('month', '$179', 'AUD per month', 'Renews every month until you cancel.')}${buy('year', '$1,790', 'AUD per year', 'Renews every year. Saves $358 on 12 monthly payments.')}</div>
     ${live ? `<button class="btn secondary" data-action="updateCard">Update card or see invoices</button>
-      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership">Cancel membership</button>'}` : ''}
+      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership" data-now="' + (OVERDUE.includes(s.status) ? '1' : '') + '">Cancel membership</button>'}` : ''}
     ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="worker">Create a free account</button>' : !isWorker() ? `<p class="muted">Activate worker access on this account to join.</p>${activateButton('worker')}` : ''}</section>
    ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
      d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded',disputed:'Disputed'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
@@ -799,8 +812,8 @@ const actions = {
  askJoin: d => openModal(`<h2>Join TaskMate Professional</h2><p>${d.interval === 'month' ? '<strong>$179 AUD per month</strong>, charged now and every month' : '<strong>$1,790 AUD per year</strong>, charged now and every year'} until you cancel. You can cancel at any time on this page.</p><p class="muted">Membership is optional. All four tiers stay free to earn without it.</p><p class="muted">By continuing you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/refunds" target="_blank">Refund Policy</a>.</p><div class="formerror"></div><button class="btn" data-action="join" data-interval="${esc(d.interval)}">Continue to secure checkout</button>`),
  join: d => go(['membership/checkout', {interval:d.interval}]),
  updateCard: () => go(['membership/card']),
- askCancelMembership: () => openModal('<h2>Cancel Professional?</h2><p>You keep all benefits until the end of the time you have paid for. After that the 14% protection ends and you pay the rate of the free tier you have earned. You will not be charged again.</p><div class="formerror"></div><button class="btn danger" data-action="cancelMembership">Cancel membership</button>'),
- async cancelMembership() { await api('membership/cancel'); closeModal(); await draw(); say('Your membership will not renew.'); },
+ askCancelMembership: d => openModal('<h2>Cancel Professional?</h2><p>' + (d.now ? 'Your last payment did not go through, so your membership ends today. Stripe stops trying your card and you will not be charged again. You keep your earned tier.' : 'You keep all benefits until the end of the time you have paid for. After that you go back to your earned tier, and you will not be charged again.') + '</p><div class="formerror"></div><button class="btn danger" data-action="cancelMembership">Cancel membership</button>'),
+ async cancelMembership() { const {ended} = await api('membership/cancel'); closeModal(); await draw(); say(ended ? 'Your membership has ended. Your card will not be charged again.' : 'Your membership will not renew. Your card will not be charged again.'); },
  async resumeMembership() { await api('membership/resume'); await draw(); say('Your membership will keep renewing.'); },
  startPayouts: () => go(['payouts/start']),
  async removePhoto(d) { await saveProfile({portfolio_paths:profile.portfolio_paths.filter(p => p !== d.path)}); await discard([d.path]); await draw(); }
@@ -930,7 +943,7 @@ async function draw() {
  view.id = 'view'; view.className = 'single'; view.innerHTML = '<p class="muted">Loading…</p>';
  $('view').replaceWith(view);
  // Every price needs these numbers, so nothing is drawn without them.
- try { await loadPricing(); await pages[name](view, id); } catch (error) {
+ try { if (profile?.suspended_at) await suspendedPage(view); else { await loadPricing(); await pages[name](view, id); } } catch (error) {
   view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`;
  }
  scrollTo(0, scroll);
@@ -985,7 +998,8 @@ if (linkError && !recovering) openModal(`<h2>That link did not work</h2><div cla
  <button class="btn" data-action="auth" data-screen="login">Login</button>
  <button class="btn secondary" data-action="auth" data-screen="resend">New confirmation link</button>
  <button class="btn secondary" data-action="auth" data-screen="forgot">New password link</button>`);
-if (db) {
+if (!db) { $('testmode').textContent = unavailable; $('testmode').classList.remove('hidden'); }
+else {
  rpc('payments_are_live').then(live => $('testmode').classList.toggle('hidden', live !== false)).catch(() => {});
  afterCheckout().catch(error => say(error.message, 'error'));
 }

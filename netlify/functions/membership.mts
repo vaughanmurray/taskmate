@@ -1,7 +1,7 @@
 import type { Config } from '@netlify/functions'
 import type Stripe from 'stripe'
-import { database, endpoint, HttpError, requireSameMode, requireWorker, stripeClient } from '../lib/server.mts'
-import { catchUpInvoices, findOpenSubscription, findOrCreateCustomer, findOrCreatePrice, PLANS, saveSubscription, type Interval } from '../lib/membership.mts'
+import { database, endpoint, HttpError, requireSameMode, requireUser, requireWorker, stripeClient } from '../lib/server.mts'
+import { catchUpInvoices, findCustomer, findOrCreateCustomer, findOrCreatePrice, openSubscriptions, PLANS, saveSubscription, stopRenewal, type Interval } from '../lib/membership.mts'
 
 async function portalConfiguration(stripe: Stripe) {
   const { data } = await stripe.billingPortal.configurations.list({ active: true, limit: 100 })
@@ -20,21 +20,25 @@ async function portalConfiguration(stripe: Stripe) {
 export default endpoint(async (req, context) => {
   const db = database()
   const { stripe, livemode } = stripeClient()
-  const { user, profile } = await requireWorker(req, db)
+  const { action } = context.params
+  // Anyone who is being charged can stop it, even if their account is suspended or no longer has worker access.
+  const { user, profile } = action === 'cancel' ? await requireUser(req, db, true) : await requireWorker(req, db)
   await requireSameMode(db, livemode)
   const origin = new URL(req.url).origin
-  const customer = await findOrCreateCustomer(stripe, db, user, profile.display_name, livemode)
-  const current = await findOpenSubscription(stripe, customer)
+  const customer = action === 'checkout'
+    ? await findOrCreateCustomer(stripe, db, user, profile.display_name, livemode)
+    : await findCustomer(db, user.id, livemode)
+  if (!customer) throw new HttpError(404, 'You do not have an active membership.')
 
-  switch (context.params.action) {
+  switch (action) {
     case 'checkout': {
       const { interval } = (await req.json()) as { interval: Interval }
       if (!Object.hasOwn(PLANS, interval)) throw new HttpError(400, 'Choose monthly or annual.')
-      if (current) throw new HttpError(409, 'You already have a TaskMate Professional membership.')
+      if ((await openSubscriptions(stripe, customer)).length) throw new HttpError(409, 'You already have a TaskMate Professional membership.')
       // Close any earlier unfinished checkout so it cannot be paid as a second membership.
-      const open = await stripe.checkout.sessions.list({ customer, status: 'open', limit: 20 })
-      for (const session of open.data) {
-        if (session.mode === 'subscription') await stripe.checkout.sessions.expire(session.id)
+      const earlier = await stripe.checkout.sessions.list({ customer, limit: 20 })
+      for (const session of earlier.data) {
+        if (session.status === 'open' && session.mode === 'subscription') await stripe.checkout.sessions.expire(session.id)
       }
       const metadata = { taskmate: 'professional_gold', user_id: user.id }
       const session = await stripe.checkout.sessions.create({
@@ -49,7 +53,7 @@ export default endpoint(async (req, context) => {
         subscription_data: { metadata },
         success_url: `${origin}/?membership=success#membership`,
         cancel_url: `${origin}/?membership=cancelled#membership`,
-      })
+      }, { idempotencyKey: `taskmate-gold-${customer}-${interval}-${earlier.data[0]?.id ?? 'first'}` }) // Two presses at once open one checkout.
       return { url: session.url }
     }
     // Called when a worker returns from checkout, so a slow or missed webhook never leaves them without what they paid for.
@@ -57,11 +61,15 @@ export default endpoint(async (req, context) => {
       return { saved: await catchUpInvoices(stripe, db, { customer }) }
     case 'cancel':
     case 'resume': {
-      if (!current) throw new HttpError(404, 'You do not have an active membership.')
-      const stopping = context.params.action === 'cancel'
-      const updated = await stripe.subscriptions.update(current.id, { cancel_at_period_end: stopping })
-      await saveSubscription(db, updated)
-      return { cancelAtPeriodEnd: stopping }
+      const current = await openSubscriptions(stripe, customer)
+      if (!current.length) throw new HttpError(404, 'You do not have an active membership.')
+      if (action === 'resume') {
+        await saveSubscription(db, await stripe.subscriptions.update(current[0].id, { cancel_at_period_end: false }))
+        return { cancelAtPeriodEnd: false }
+      }
+      let ended = false
+      for (const subscription of current) ended = (await stopRenewal(stripe, db, subscription)).status === 'canceled'
+      return { cancelAtPeriodEnd: true, ended }
     }
     case 'card': {
       const session = await stripe.billingPortal.sessions.create({
