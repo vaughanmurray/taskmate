@@ -6,7 +6,7 @@ const NAME_NOTE = 'Your full name is private. Other people see only your first n
 const STATES = ['QLD','NSW','VIC','SA','WA','TAS','NT','ACT'];
 const MAX_PHOTOS = 6;
 // The date at the top of /terms. Change both together.
-const TERMS_VERSION = '2026-12-27';
+const TERMS_VERSION = '2026-12-28';
 
 // The booking fee and lowest job price come from the database, so this page never has its own copy of the numbers.
 let pricing = null;
@@ -28,7 +28,7 @@ const isCustomer = () => ['customer','both'].includes(profile?.role);
 // One account has two dashboards. This only decides what is on screen. The database decides what is allowed.
 const DASHBOARDS = {
  customer:{home:'customer', name:'Customer Dashboard', on:isCustomer, access:'customer access',
-  gains:['Post jobs and compare quotes','Hire workers and manage your bookings','Pay online and leave reviews']},
+  gains:['Post jobs and compare quotes','Hire workers and manage your bookings','Pay online and review each other']},
  worker:{home:'dashboard', name:'Worker Dashboard', on:isWorker, access:'worker access',
   gains:['Create a professional worker profile','Browse jobs and send quotes','Manage your bookings and get paid','Start at Bronze and earn lower commission for free']}
 };
@@ -198,10 +198,30 @@ function badges(w) {
 }
 function person(w) {
  return `<div class="person">${avatar(w)}<div>
-  <h3>${esc(w.business_name || w.name)}</h3>
-  <div class="meta">${w.business_name ? esc(w.name) + ' · ' : ''}${place(w) || 'Location not given'}</div>
+  <h3>${esc(w.name)}</h3>
+  <div class="meta">${place(w) || 'Location not given'}</div>
   ${w.headline ? `<div>${esc(w.headline)}</div>` : ''}${badges(w)}</div></div>`;
 }
+
+// ---------------------------------------------------------------- reviews and credentials
+const stars = n => `<span class="stars" role="img" aria-label="${n} out of 5 stars">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
+const starTag = x => x?.review_count ? `<span class="tag green">★ ${esc(x.rating)} (${count(x.review_count, 'review')})</span>` : '<span class="tag grey">No reviews yet</span>';
+const reportLink = r => !user || r.mine ? '' : r.reported ? '<span class="meta">Reported to TaskMate</span>'
+ : `<button class="link" data-action="askReportReview" data-id="${esc(r.id)}">Report this review</button>`;
+const reviewItem = r => `<li class="review"><div>${stars(r.rating)} <span class="meta">${r.category ? esc(r.category) + ' · ' : ''}${day(r.date)}</span></div>
+ ${r.comment ? `<p class="pre">${esc(r.comment)}</p>` : ''}${reportLink(r)}</li>`;
+const reviewList = (reviews, none) => reviews.length ? `<ul class="plain">${reviews.map(reviewItem).join('')}</ul>` : `<p class="muted">${none}</p>`;
+
+const KINDS = {licence:'Licence', insurance:'Insurance', qualification:'Qualification', certificate:'Certificate'};
+const GROUPS = [['Qualifications and licences', ['licence','qualification']], ['Certificates and insurance', ['certificate','insurance']]];
+const credentialItem = c => `<li><strong>${esc(c.title)}</strong> <span class="meta">${KINDS[c.kind]}${c.issuer ? ' · ' + esc(c.issuer) : ''}${c.expires_on ? ' · Valid to ' + day(c.expires_on) : ''}</span>
+ ${c.seen ? '<span class="tag green">Document seen by TaskMate</span>' : '<span class="tag grey">Stated by the worker</span>'}</li>`;
+const credentialNote = 'TaskMate does not confirm these with whoever issued them. “Document seen” means only that we have looked at a copy. Ask the worker for proof before work starts.';
+/** What a customer needs to compare workers, shown on the quote itself. */
+const quoteFacts = w => `<dl class="facts">
+ <div><dt>Services</dt><dd>${w.skills.length ? w.skills.map(esc).join(', ') : 'Not given'}</dd></div>
+ <div><dt>Experience</dt><dd class="pre">${w.experience ? esc(w.experience.length > 200 ? w.experience.slice(0, 200) + '…' : w.experience) : 'Not given'}</dd></div>
+ ${GROUPS.map(([name, kinds]) => `<div><dt>${name}</dt><dd>${w.credentials.filter(c => kinds.includes(c.kind)).map(c => esc(c.title) + (c.seen ? ' (document seen)' : '')).join('<br>') || 'None listed'}</dd></div>`).join('')}</dl>`;
 
 // ---------------------------------------------------------------- pages
 const filters = {search:'', area:'', category:'', wsearch:'', warea:''};
@@ -308,16 +328,18 @@ function bookingCard(b) {
   } else if (p?.status === 'paid') {
    text = p.refund_status === 'refunded' ? (worker ? 'This job was refunded to the customer.' : `${money(p.refunded_cents + p.booking_fee_refunded_cents)} was refunded.`) : `Paid ${day(p.paid_at)}.` + (p.refund_status === 'partial' ? ` ${money(p.refunded_cents)} was refunded.` : '');
    if (worker && p.refund_status !== 'refunded') text += ' ' + paidOut(p);
-   buttons = (worker ? '' : act('receipt', 'View receipt', 'secondary')) + (!worker && !b.reviewed ? `<button class="btn small" data-action="askReview" data-job="${esc(b.job_id)}" data-worker="${esc(b.worker_id)}">Leave a review</button>` : '') + report;
+   buttons = (worker ? '' : act('receipt', 'View receipt', 'secondary')) + (b.can_review ? act('askReview', worker ? 'Review the customer' : 'Review the worker') : '') + report;
   }
  }
  return `<article class="job"><div class="jobtop"><div><h3>${esc(b.title)}</h3>
-   <div class="meta">${worker ? 'Customer' : 'Worker'}: ${worker ? esc(b.other_name) : `<a href="#worker/${esc(b.worker_id)}">${esc(b.other_name)}</a>`} · ${esc(b.suburb)}
+   <div class="meta">${worker ? 'Customer' : 'Worker'}: <a href="#${worker ? 'member/' + esc(b.customer_id) : 'worker/' + esc(b.worker_id)}">${esc(b.other_name)}</a>${b.other_stars.review_count ? ` ★ ${esc(b.other_stars.rating)} (${b.other_stars.review_count})` : ''} · ${esc(b.suburb)}
    ${b.other_phone ? ` · <a href="tel:${esc(b.other_phone.replace(/[^+\d]/g, ''))}">${esc(b.other_phone)}</a>` : ''}</div></div>
    <div class="price">${money(worker ? b.amount_cents : b.total_cents)}${b.booking_fee_cents ? `<div class="meta">${money(b.amount_cents)} job + ${money(b.booking_fee_cents)} booking fee</div>` : ''}</div></div>
   ${at >= 0 ? `<ol class="steps">${STEPS.map((s, i) => `<li class="${i <= at ? 'done' : ''}">${s[1]}</li>`).join('')}</ol>` : ''}
   <p>${esc(text)}</p>
   ${worker && p?.net_cents != null && p.status !== 'cancelled' ? `<p class="meta">Commission ${percent(p.commission_rate_bps)}: ${money(p.commission_cents)}${p.gst_cents ? ` + GST ${money(p.gst_cents)}` : ''} · You receive ${money(p.net_cents)}</p>` : ''}
+  ${b.my_review ? `<div class="review"><div class="meta">Your review of the ${worker ? 'customer' : 'worker'}${b.my_review.hidden ? ' · Hidden by TaskMate' : ''}</div>${stars(b.my_review.rating)}${b.my_review.comment ? `<p class="pre">${esc(b.my_review.comment)}</p>` : ''}</div>` : ''}
+  ${b.their_review ? `<div class="review"><div class="meta">The ${worker ? 'customer' : 'worker'}’s review of you</div>${stars(b.their_review.rating)}${b.their_review.comment ? `<p class="pre">${esc(b.their_review.comment)}</p>` : ''}${reportLink(b.their_review)}</div>` : ''}
   <div>${buttons}</div></article>`;
 }
 
@@ -353,7 +375,7 @@ const pages = {
      <div class="field"><label for="fcat">Category</label><select id="fcat" data-filter="category"><option value="">All categories</option>${options(CATEGORIES, filters.category)}</select></div>
     </div><div id="results" class="jobs"><p class="muted">Loading jobs…</p></div></div>
    <aside class="side"><h3>How TaskMate works</h3><ol><li>Customers post a job.</li><li>Workers send quotes.</li><li>Customers choose a worker.</li>
-    <li>The customer confirms the work is done, then pays online.</li><li>The customer leaves a review.</li></ol>
+    <li>The customer confirms the work is done, then pays online.</li><li>The customer and the worker review each other.</li></ol>
     <p class="muted">Customers pay the job price plus a TaskMate booking fee: ${feeRule()}. You always see the total before you book.</p>
     <p><a href="#membership">See worker commission rates</a></p></aside></div>`;
   await drawJobs();
@@ -371,12 +393,26 @@ const pages = {
   const w = isId(id) ? await rpc('worker_profile', {p_worker:id}) : null;
   view.innerHTML = !w ? `<div class="panel">${empty('This worker profile is not available.')}</div>` : `<div class="panel">
    ${person(w)}<p class="pre">${esc(w.bio || 'No description yet.')}</p>
-   ${w.website ? `<p><a href="${esc(w.website)}" target="_blank" rel="noopener nofollow ugc">Visit website</a></p>` : ''}
-   ${w.skills.length ? `<h3>Services</h3>${w.skills.map(s => `<span class="tag">${esc(s)}</span>`).join('')}` : ''}
+   <h3>Skills and services</h3>${w.skills.length ? w.skills.map(s => `<span class="tag">${esc(s)}</span>`).join('') : '<p class="muted">None listed.</p>'}
    ${w.service_areas.length ? `<h3>Service areas</h3>${w.service_areas.map(s => `<span class="tag grey">${esc(s)}</span>`).join('')}` : ''}
+   <h3>Work experience</h3>${w.experience ? `<p class="pre">${esc(w.experience)}</p>` : '<p class="muted">None listed.</p>'}
+   ${GROUPS.map(([name, kinds]) => { const own = w.credentials.filter(c => kinds.includes(c.kind));
+    return `<h3>${name}</h3>${own.length ? `<ul class="plain">${own.map(credentialItem).join('')}</ul>` : '<p class="muted">None listed.</p>'}`; }).join('')}
+   ${w.credentials.length ? `<p class="meta">${credentialNote}</p>` : ''}
    ${w.portfolio_paths.length ? `<h3>Portfolio</h3><div class="photos">${w.portfolio_paths.map(p => `<figure><a href="${esc(mediaUrl(p))}" target="_blank" rel="noopener"><img src="${esc(mediaUrl(p))}" alt="Portfolio photo"></a></figure>`).join('')}</div>` : ''}
-   <h3>Reviews</h3>${w.reviews.length ? w.reviews.map(r => `<p><strong>${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</strong> <span class="meta">${day(r.date)}</span><br>${esc(r.comment)}</p>`).join('') : '<p class="muted">No reviews yet.</p>'}
+   <h3>Completed jobs (${w.completed_jobs})</h3>${w.history.length ? `<ul class="plain">${w.history.map(h => `<li><strong>${esc(h.category)}</strong> <span class="meta">${day(h.date)}</span> ${h.rating ? stars(h.rating) : '<span class="meta">Not rated</span>'}</li>`).join('')}</ul>${w.completed_jobs > w.history.length ? '<p class="meta">Showing the latest 20.</p>' : ''}` : '<p class="muted">No completed jobs on TaskMate yet.</p>'}
+   <h3>Reviews from customers</h3>${reviewList(w.reviews, 'No reviews yet.')}
    </div>`;
+ },
+
+ /** A customer's reviews. Only that customer, and workers they have booked, can open it. */
+ async member(view, id) {
+  if (!user) return view.innerHTML = needLogin('Log in to see this profile.');
+  const c = isId(id) ? await rpc('customer_profile', {p_customer:id}) : null;
+  view.innerHTML = !c ? `<div class="panel">${empty('This customer profile is not available.')}</div>` : `<div class="panel">
+   <div class="person">${avatar(c)}<div><h3>${esc(c.name)}</h3><div class="meta">Customer · Joined ${day(c.member_since)}</div>
+    ${starTag(c)}<span class="tag grey">${count(c.completed_jobs, 'job')} completed</span></div></div>
+   <h3>Reviews from workers</h3>${reviewList(c.reviews, 'No reviews yet.')}</div>`;
  },
 
  async post(view) {
@@ -404,7 +440,7 @@ const pages = {
    ...open.filter(quotesWaiting).map(j => [`Compare ${count(quotesWaiting(j), 'quote')}`, j.title, '#job/' + j.id]),
    ...bookings.filter(b => b.stage === 'awaiting_confirmation').map(b => ['Check the work and confirm it is done', b.title, link]),
    ...bookings.filter(b => b.stage === 'completed' && b.payment?.status === 'pending').map(b => [`Pay ${money(b.total_cents)}`, b.title, link]),
-   ...bookings.filter(b => b.stage === 'completed' && b.payment?.status === 'paid' && !b.reviewed).map(b => ['Leave a review', b.title, link])
+   ...bookings.filter(b => b.can_review).map(b => ['Review the worker', b.title, link])
   ];
   const box = (label, value, href) => `<a class="box" href="${href}"><span class="muted">${label}</span><span class="big">${value}</span></a>`;
   view.innerHTML = `<div class="grid3 stats">${box('Open jobs', open.length, '#jobs')}${box('Quotes to compare', open.reduce((n, j) => n + quotesWaiting(j), 0), '#jobs')}${box('Current bookings', bookings.filter(b => !isPast(b)).length, link)}</div>
@@ -432,7 +468,7 @@ const pages = {
    side = `<div class="panel"><h2>Quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
      <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents + q.booking_fee_cents)}<div class="meta">total</div></div></div>
      <p class="meta">${money(q.amount_cents)} job price + ${money(q.booking_fee_cents)} TaskMate booking fee</p>
-     <p>${esc(q.message)}</p><div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile</a>
+     <p>${esc(q.message)}</p>${quoteFacts(q.worker)}<div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile, job history and reviews</a>
      ${job.status === 'open' && q.status === 'pending' ? `<button class="btn" data-action="askAcceptQuote" data-id="${esc(q.id)}" data-price="${q.amount_cents}" data-fee="${q.booking_fee_cents}" data-name="${esc(q.worker.name)}">Accept quote</button>`
       : `<span class="tag ${q.status === 'accepted' ? 'green' : 'grey'}">${q.status === 'accepted' ? 'Accepted' : q.status === 'declined' ? 'Not chosen' : 'Pending'}</span>`}</div></article>`).join('')
      : empty('No quotes yet. Workers can see your job now.')}</div></div>`;
@@ -449,7 +485,7 @@ const pages = {
   }
   view.innerHTML = `<div class="panel"><div class="jobtop"><h2 style="margin-top:0">${esc(job.title)}</h2><div class="price">${budget(job)}</div></div>
    <div class="meta">📍 ${place(job)} · ${job.preferred_date ? 'Needed ' + day(job.preferred_date) : 'Flexible date'} · Posted ${day(job.created_at)}</div>
-   <span class="tag">${esc(job.category)}</span><p class="pre">${esc(job.description)}</p>${photos}
+   <span class="tag">${esc(job.category)}</span>${mine ? '' : `<div class="meta posted">Customer’s reviews from workers: ${starTag(job.customer)}</div>`}<p class="pre">${esc(job.description)}</p>${photos}
    ${mine && job.status === 'open' ? `<button class="btn small secondary" data-action="editJob" data-id="${esc(id)}">Edit job</button>
     <button class="btn small secondary" data-action="addPhotos" data-id="${esc(id)}">Add photos</button>
     <button class="btn small danger" data-action="askCancelJob" data-id="${esc(id)}">Cancel job</button>` : ''}
@@ -491,7 +527,8 @@ const pages = {
   const EVENT = {started:'Started at', upgraded:'Moved up to', downgraded:'Moved to', grace_started:'Grace period started. Current results match', grace_cleared:'Grace period ended. Kept'};
   view.innerHTML = `
    ${listed ? '' : `<div class="panel"><h2>Create your worker profile</h2><p>Add your services and a short description. Customers can then find you in Find workers.</p><a class="btn" href="#profile">Create worker profile</a><a class="btn secondary" href="#browse">Browse jobs</a></div>`}
-   ${taskPanel(waiting.map(b => ['Accept or decline this job', b.title, '#bookings/worker']))}
+   ${taskPanel([...waiting.map(b => ['Accept or decline this job', b.title, '#bookings/worker']),
+    ...bookings.filter(b => b.role === 'worker' && b.can_review).map(b => ['Review the customer', b.title, '#bookings/worker'])])}
    ${t.grace_ends_at ? `<div class="warn"><strong>Your ${esc(tier.name)} tier is protected until ${day(t.grace_ends_at)}.</strong> Your recent results are below the ${esc(tier.name)} requirements. Meet them again by then to keep your tier.</div>` : ''}
    <div class="grid3" style="margin-bottom:18px">
     <div class="box now"><div class="muted">Your commission rate</div><div class="big">${percent(d.commission_bps)}</div>
@@ -537,7 +574,7 @@ const pages = {
     <p>Every worker starts at Bronze. Do good work and your commission drops automatically. You never need to buy anything to move up.</p>${tierCards(tiers, d?.tier.tier_rank)}</div>
    <section class="pro"><span class="tag gold">OPTIONAL MEMBERSHIP</span><h2>TaskMate Professional – Gold</h2>
     <p>For workers who want to stand out from day one. This is the only paid membership on TaskMate, and you can earn every tier without it.</p>
-    <ul><li>14% commission straight away, or 11.9% once you earn Platinum</li><li>Gold status and a Professional badge</li><li>Featured listing, shown above other workers</li><li>Your quotes are listed first for customers</li><li>Your business name and website on your profile</li><li>Up to 12 portfolio photos instead of 4</li></ul>
+    <ul><li>14% commission straight away, or 11.9% once you earn Platinum</li><li>A gold Professional badge on your profile and quotes</li><li>Featured listing in Find workers, above other workers</li><li>Your quotes are listed first for customers</li><li>Up to 12 portfolio photos on your profile instead of 4</li></ul>
     ${status}
     <div class="price-switch">${buy('month', '$179', 'AUD per month', 'Renews every month until you cancel.')}${buy('year', '$1,790', 'AUD per year', 'Renews every year. Saves $358 on 12 monthly payments.')}</div>
     ${live ? `<button class="btn secondary" data-action="updateCard">Update card or see invoices</button>
@@ -561,21 +598,60 @@ const pages = {
     ${worker ? `<div class="field full"><h3>Your work</h3><p class="muted">Add your services and a description to appear in Find workers. This part is public, so leave out your full name, phone number and street address.</p></div>
      <div class="field full"><label for="p-headline">Headline</label><input id="p-headline" name="headline" maxlength="120" value="${esc(p.headline)}" placeholder="Reliable gardener with 10 years' experience"></div>
      <div class="field full"><label for="p-bio">About you and your work</label><textarea id="p-bio" name="bio" rows="5" maxlength="2000">${esc(p.bio)}</textarea></div>
-     <div class="field"><label for="p-skills">Services, separated by commas</label><input id="p-skills" name="skills" value="${esc(p.skills.join(', '))}" placeholder="Gardening, Lawn mowing"></div>
+     <div class="field full"><label for="p-experience">Work experience</label><textarea id="p-experience" name="experience" rows="4" maxlength="2000" placeholder="Years in the trade, the kinds of jobs you have done, and past roles">${esc(p.experience)}</textarea></div>
+     <div class="field"><label for="p-skills">Skills and services, separated by commas</label><input id="p-skills" name="skills" value="${esc(p.skills.join(', '))}" placeholder="Gardening, Lawn mowing"></div>
      <div class="field"><label for="p-areas">Service areas, separated by commas</label><input id="p-areas" name="service_areas" value="${esc(p.service_areas.join(', '))}" placeholder="Ipswich, Springfield"></div>
-     ${field('abn', 'ABN (private)', 'inputmode="numeric" maxlength="14" placeholder="11 digits"')}
-     ${field('business_name', `Business name${pro ? '' : ' (shown with Professional)'}`, 'maxlength="120"')}
-     ${field('website', `Website${pro ? '' : ' (shown with Professional)'}`, 'type="url" maxlength="200" placeholder="https://"')}` : ''}
+     ${field('abn', 'ABN (optional and private)', 'inputmode="numeric" maxlength="14" placeholder="11 digits"')}` : ''}
    </div>${formEnd('Save profile')}</form></div>
+   ${worker ? `<div class="panel"><h2>Qualifications, licences and insurance</h2><p class="muted">Add only what applies to your work. Customers see the name, issuer and expiry date. Your licence or policy number and any document stay private to you and TaskMate administrators.</p><div id="credentials"><p class="muted">Loading…</p></div></div>` : ''}
    <div class="panel"><h2>Account access</h2><p class="muted">One login covers both. Your name, phone number and location are shared.</p>
     ${Object.entries(DASHBOARDS).map(([side, d]) => `<div class="access"><strong>${d.name}</strong>${d.on() ? '<span class="tag green">Active</span>' : activateButton(side, 'small')}</div>`).join('')}</div>
    ${worker ? `<div class="panel"><h2>Photos</h2><h3>Profile photo</h3><div class="person">${avatar({...p, name:p.display_name})}<div><label for="avatarfile">Choose a photo</label><input id="avatarfile" type="file" accept="image/*" data-upload="avatar"></div></div>
     <h3>Portfolio</h3><p class="muted">Show your past work. ${pro ? 'You can show up to 12 photos.' : 'Customers see your first 4 photos. Professional members can show 12.'}</p>
     <div class="photos">${p.portfolio_paths.map(path => `<figure><img src="${esc(mediaUrl(path))}" alt="Portfolio photo"><button data-action="removePhoto" data-path="${esc(path)}" aria-label="Remove photo">✕</button></figure>`).join('')}</div>
     ${p.portfolio_paths.length < 12 ? '<label for="portfoliofile">Add photos</label><input id="portfoliofile" type="file" accept="image/*" multiple data-upload="portfolio">' : ''}
-    <p><a href="#worker/${esc(user.id)}">See your public profile</a></p></div>` : ''}`;
+    <p><a href="#worker/${esc(user.id)}">See your public profile</a></p></div>`
+    : `<div class="panel"><h2>Reviews from workers</h2><p class="muted">Workers you book can see these. Your star rating also appears on jobs you post, without your name.</p><a class="btn secondary" href="#member/${esc(user.id)}">See your reviews</a></div>`}`;
+  if (worker) await drawCredentials();
  }
 };
+
+let credentials = [];
+/** Redraws only this list, so anything half-typed in the profile form above stays. */
+async function drawCredentials() {
+ credentials = await rpc('my_credentials');
+ if (!$('credentials')) return;
+ const STATE = {added:c => c.document_path ? ['Document waiting to be looked at', ''] : ['No document added', 'grey'], seen:() => ['Document seen by TaskMate', 'green'], declined:() => ['Not shown to customers', 'red']};
+ $('credentials').innerHTML = `${credentials.length ? `<ul class="plain">${credentials.map(c => {
+  const [text, kind] = c.expired ? ['Expired, not shown to customers', 'red'] : STATE[c.status](c), id = `data-id="${esc(c.id)}"`;
+  return `<li><strong>${esc(c.title)}</strong> <span class="meta">${KINDS[c.kind]}${c.issuer ? ' · ' + esc(c.issuer) : ''}${c.expires_on ? ' · Valid to ' + day(c.expires_on) : ''}${c.reference ? ' · No. ' + esc(c.reference) + ' (private)' : ''}</span>
+   <div><span class="tag ${kind}">${text}</span></div>${c.review_note ? `<p class="warn">${esc(c.review_note)}</p>` : ''}
+   <div class="rowbuttons">${c.document_path ? `<button class="btn small secondary" data-action="openDocument" ${id}>View document</button>` : ''}<button class="btn small secondary" data-action="editCredential" ${id}>Edit</button><button class="btn small danger" data-action="askRemoveCredential" ${id}>Remove</button></div></li>`; }).join('')}</ul>` : '<p class="muted">Nothing added yet.</p>'}
+  <button class="btn" data-action="editCredential">Add a qualification, licence or insurance</button>`;
+}
+function credentialForm(c = {}) {
+ openModal(`<h2>${c.id ? 'Edit' : 'Add'} detail</h2><form data-form="credential"><input type="hidden" name="id" value="${esc(c.id)}">
+  <label for="ckind">Type *</label><select id="ckind" name="kind" required><option value="">Choose</option>${Object.entries(KINDS).map(([k, name]) => `<option value="${k}"${k === c.kind ? ' selected' : ''}>${name}</option>`).join('')}</select>
+  <label for="ctitle">Name *</label><input id="ctitle" name="title" required minlength="3" maxlength="120" value="${esc(c.title)}" placeholder="Public liability insurance, $10 million">
+  <label for="cissuer">Issued by</label><input id="cissuer" name="issuer" maxlength="120" value="${esc(c.issuer)}" placeholder="QBCC, TAFE Queensland or your insurer">
+  <label for="cexpires">Expiry date</label><input id="cexpires" name="expires" type="date" value="${esc(c.expires_on)}">
+  <label for="cref">Licence or policy number (private)</label><input id="cref" name="reference" maxlength="60" value="${esc(c.reference)}" autocomplete="off">
+  <label for="cfile">${c.document_path ? 'Replace the document' : 'Document'} (private, photo or PDF)</label><input id="cfile" name="file" type="file" accept="image/*,application/pdf">
+  ${c.id && c.status !== 'added' ? '<p class="muted">Saving a change means TaskMate needs to look at the document again.</p>' : ''}${formEnd('Save')}</form>`);
+}
+const findCredential = id => {
+ const c = credentials.find(x => x.id === id);
+ if (!c) throw new Error('We could not find that detail. Refresh the page and try again.');
+ return c;
+};
+/** Photos are shrunk first, which also removes hidden data such as where they were taken. */
+async function uploadDocument(file) {
+ const pdf = file.type === 'application/pdf';
+ if (pdf && file.size > 5242880) throw new Error('Choose a PDF smaller than 5 MB.');
+ const path = `${user.id}/${crypto.randomUUID()}.${pdf ? 'pdf' : 'jpg'}`;
+ await ok(db.storage.from('worker-documents').upload(path, pdf ? file : await shrink(file), {contentType:pdf ? 'application/pdf' : 'image/jpeg'}));
+ return path;
+}
 
 async function drawPayouts() {
  let html;
@@ -615,9 +691,9 @@ async function upload(bucket, folder, files) {
  return paths;
 }
 /** Deletes photos that are no longer shown. The profile is already saved, so a problem here is only logged. */
-async function discard(paths) {
- const {error} = await db.storage.from('worker-media').remove(paths);
- if (error) console.error('Old photo not deleted:', error);
+async function discard(paths, bucket = 'worker-media') {
+ const {error} = await db.storage.from(bucket).remove(paths);
+ if (error) console.error('Old file not deleted:', error);
 }
 async function saveProfile(changes) {
  profile = await ok(db.from('profiles').update({...changes, updated_at:new Date().toISOString()}).eq('id', user.id).select().single());
@@ -690,7 +766,27 @@ const actions = {
  payJob: d => go(['jobs/pay', {bookingId:d.id}]),
  askCancel: d => openModal(`<h2>Cancel booking</h2><form data-form="cancelBooking"><input type="hidden" name="id" value="${esc(d.id)}"><label for="reason">Reason</label><select id="reason" name="reason"><option value="plans_changed">My plans changed</option><option value="worker_unavailable">The worker did not turn up or cannot do it</option><option value="other">Another reason</option></select><label for="note">Details (optional)</label><textarea id="note" name="note" rows="3" maxlength="800"></textarea>${formEnd('Cancel booking')}</form>`),
  reportProblem: d => openModal(`<h2>Report a problem</h2><p>TaskMate will review what happened. The booking is paused until then.</p><form data-form="dispute"><input type="hidden" name="id" value="${esc(d.id)}"><label for="why">What went wrong? *</label><textarea id="why" name="reason" rows="5" required minlength="10" maxlength="2000"></textarea>${formEnd('Send report')}</form>`),
- askReview: d => openModal(`<h2>Leave a review</h2><form data-form="review"><input type="hidden" name="job" value="${esc(d.job)}"><input type="hidden" name="worker" value="${esc(d.worker)}"><label for="rating">Rating</label><select id="rating" name="rating"><option value="5">★★★★★ Excellent</option><option value="4">★★★★ Good</option><option value="3">★★★ Okay</option><option value="2">★★ Poor</option><option value="1">★ Very poor</option></select><label for="comment">Comment</label><textarea id="comment" name="comment" rows="4" maxlength="1000"></textarea>${formEnd('Post review')}</form>`),
+ async askReview(d) {
+  const b = await findBooking(d.id), about = b.role === 'worker' ? 'customer' : 'worker';
+  openModal(`<h2>Review the ${about}</h2><p>${esc(b.title)}<br><span class="muted">${esc(b.other_name)}</span></p><form data-form="review"><input type="hidden" name="id" value="${esc(b.id)}">
+   <label for="rating">Star rating *</label><select id="rating" name="rating" required><option value="">Choose a rating</option><option value="5">★★★★★ Excellent</option><option value="4">★★★★ Good</option><option value="3">★★★ Okay</option><option value="2">★★ Poor</option><option value="1">★ Very poor</option></select>
+   <label for="comment">Written feedback</label><textarea id="comment" name="comment" rows="4" maxlength="1000"></textarea>
+   <p class="muted">${about === 'worker' ? 'Anyone can read this on the worker’s profile. Your name is not shown, but the worker will know it is from you.' : 'The customer and workers they book can read this. Other workers see only the star rating.'} Leave out full names, addresses and contact details. You can review each booking once and cannot change it later.</p>${formEnd('Post review')}</form>`);
+ },
+ askReportReview: d => openModal(`<h2>Report this review</h2><p>A TaskMate administrator will look at it. A review is not removed only because someone disagrees with it.</p><form data-form="reportReview"><input type="hidden" name="id" value="${esc(d.id)}">
+  <label for="rwhy">What is wrong? *</label><select id="rwhy" name="reason" required><option value="">Choose</option><option value="abusive">It is abusive or threatening</option><option value="fraudulent">It is fake or dishonest</option><option value="inappropriate">It is inappropriate or not about the job</option><option value="private_details">It shares private details</option></select>
+  <label for="rdetails">Details</label><textarea id="rdetails" name="details" rows="4" maxlength="1000"></textarea>${formEnd('Send report')}</form>`),
+ editCredential: d => credentialForm(d.id ? findCredential(d.id) : {}),
+ async openDocument(d) {
+  const {signedUrl} = await ok(db.storage.from('worker-documents').createSignedUrl(findCredential(d.id).document_path, 300));
+  openModal(`<h2>Your document</h2><p>This private link works for five minutes.</p><a class="btn" href="${esc(signedUrl)}" target="_blank" rel="noopener">Open document</a>`);
+ },
+ askRemoveCredential: d => openModal(`<h2>Remove this detail?</h2><p>${esc(findCredential(d.id).title)} and its document will be deleted.</p><div class="formerror"></div><button class="btn danger" data-action="removeCredential" data-id="${esc(d.id)}">Remove</button>`),
+ async removeCredential(d) {
+  const path = await rpc('remove_credential', {p_id:d.id});
+  if (path) await discard([path], 'worker-documents');
+  closeModal(); await drawCredentials(); say('Removed from your profile.');
+ },
  askJoin: d => openModal(`<h2>Join TaskMate Professional</h2><p>${d.interval === 'month' ? '<strong>$179 AUD per month</strong>, charged now and every month' : '<strong>$1,790 AUD per year</strong>, charged now and every year'} until you cancel. You can cancel at any time on this page.</p><p class="muted">Membership is optional. All four tiers stay free to earn without it.</p><p class="muted">By continuing you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/refunds" target="_blank">Refund Policy</a>.</p><div class="formerror"></div><button class="btn" data-action="join" data-interval="${esc(d.interval)}">Continue to secure checkout</button>`),
  join: d => go(['membership/checkout', {interval:d.interval}]),
  updateCard: () => go(['membership/card']),
@@ -760,7 +856,17 @@ const forms = {
  async acceptJob(f) { await rpc('respond_to_booking', {p_booking:f.id, p_accept:true, p_date:f.date}); closeModal(); await draw(); say('Job accepted.'); },
  async cancelBooking(f) { await rpc('cancel_booking', {p_booking:f.id, p_reason_code:f.reason, p_note:f.note}); closeModal(); await draw(); say('The booking was cancelled.'); },
  async dispute(f) { await rpc('open_dispute', {p_booking:f.id, p_reason:f.reason}); closeModal(); await draw(); say('Your report was sent to TaskMate.'); },
- async review(f) { await ok(db.from('reviews').insert({job_id:f.job, reviewer_id:user.id, reviewee_id:f.worker, rating:Number(f.rating), comment:f.comment.trim() || null})); closeModal(); await draw(); say('Thanks for your review.'); },
+ async review(f) { await rpc('leave_review', {p_booking:f.id, p_rating:Number(f.rating), p_comment:f.comment}); closeModal(); await draw(); say('Thanks for your review.'); },
+ async reportReview(f) { await rpc('report_review', {p_review:f.id, p_reason:f.reason, p_details:f.details}); closeModal(); await draw(); say('Your report was sent to TaskMate.'); },
+ async credential(f, form) {
+  const file = form.querySelector('[name=file]').files[0], path = file ? await uploadDocument(file) : null;
+  let old;
+  try {
+   old = await rpc('save_credential', {p_id:f.id || null, p_kind:f.kind, p_title:f.title, p_issuer:f.issuer, p_reference:f.reference, p_expires:f.expires || null, p_document:path});
+  } catch (error) { if (path) await discard([path], 'worker-documents'); throw error; }
+  if (old) await discard([old], 'worker-documents');
+  closeModal(); await drawCredentials(); say('Saved to your profile.');
+ },
  async profile(f) {
   const text = v => v?.trim() || null;
   const changes = {display_name:f.display_name.trim(), phone:text(f.phone), suburb:text(f.suburb), state:f.state};
@@ -768,7 +874,7 @@ const forms = {
   if ('bio' in f) {
    const abn = f.abn.replace(/\s/g, '');
    if (abn && !/^\d{11}$/.test(abn)) throw new Error('An ABN has 11 digits.');
-   Object.assign(changes, {headline:text(f.headline), bio:text(f.bio), skills:list(f.skills), service_areas:list(f.service_areas), abn:abn || null, business_name:text(f.business_name), website:text(f.website)});
+   Object.assign(changes, {headline:text(f.headline), bio:text(f.bio), experience:text(f.experience), skills:list(f.skills), service_areas:list(f.service_areas), abn:abn || null});
   }
   await saveProfile(changes); await draw(); say('Your profile was saved.');
  }

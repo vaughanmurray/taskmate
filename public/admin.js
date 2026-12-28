@@ -3,8 +3,14 @@
 import { $, api, closeModal, day, db, esc, formEnd, listen, money, openModal, percent, rpc, say } from './lib.js';
 
 const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['bookings','Bookings'],['disputes','Disputes'],
- ['payments','Job payments'],['payouts','Worker payouts'],['memberships','Memberships'],['membership_payments','Membership payments'],['settings','Settings'],['log','Activity log']];
-let search = '';
+ ['reviews','Reviews'],['documents','Worker documents'], ['payments','Job payments'],['payouts','Worker payouts'],['memberships','Memberships'],['membership_payments','Membership payments'],['settings','Settings'],['log','Activity log']];
+let search = '', which = 0;
+// These lists have their own database functions and a choice of what to show.
+const VIEWS = {reviews:['admin_reviews', [['reported','Reported'],['hidden','Hidden'],['all','All reviews']]],
+ documents:['admin_credentials', [['waiting','Waiting to be looked at'],['all','All details']]]};
+const REASONS = {abusive:'Abusive', fraudulent:'Fake or dishonest', inappropriate:'Inappropriate', private_details:'Private details'};
+// Document addresses are looked up here instead of being placed in the page.
+let rowsShown = [];
 
 const tag = (text, kind = '') => `<span class="tag ${kind}">${esc(text)}</span>`;
 const words = text => { const t = String(text ?? '').replaceAll('_', ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
@@ -68,6 +74,19 @@ const LISTS = {
   ['Amount', r => money(r.amount_cents), 'num'], ['Status', r => `${tag(words(r.status), r.status === 'paid' ? 'green' : 'red')}${r.refunded_cents ? `<div class="meta">${money(r.refunded_cents)} refunded</div>` : ''}${r.failure_reason ? `<div class="meta">${esc(r.failure_reason)}</div>` : ''}`],
   ['Covers until', r => day(r.period_end)], ['Stripe invoice', r => esc(r.stripe_invoice_id)]
  ],
+ reviews:[
+  ['Review', r => `<strong>${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</strong><div class="pre">${esc(r.comment || 'No written feedback')}</div><div class="meta">${day(r.created_at)}</div>`],
+  ['People', r => `By ${esc(r.reviewer)} (${esc(r.reviewer_role)})<br>About ${esc(r.reviewee)}`],
+  ['Booking', r => `${esc(r.title)}<div class="meta">${money(r.agreed_amount_cents)} · ${words(r.stage)} ${day(r.completed_at)}<br>${esc(r.booking_id)}</div>`],
+  ['Reports', r => r.reports.map(t => `<div>${tag(REASONS[t.reason], t.status === 'open' ? 'red' : 'grey')} ${esc(t.details || '')}<div class="meta">${esc(t.by)}, ${day(t.date)} · ${words(t.status)}</div></div>`).join('') || '–'],
+  ['Status', r => `${r.status === 'hidden' ? tag('Hidden', 'red') : tag('Visible', 'green')}${r.decisions.map(d => `<div class="meta">${day(d.date)}: ${words(d.action)}. ${esc(d.note)}</div>`).join('')}`],
+  ['', r => r.status === 'hidden' ? button('askReview', 'Show again', r, 'secondary', 'data-do="restore"') : button('askReview', 'Hide', r, 'danger', 'data-do="hide"') + (r.reports.some(t => t.status === 'open') ? button('askReview', 'Keep and close reports', r, 'secondary', 'data-do="keep"') : '')]
+ ],
+ documents:[
+  ['Worker', r => esc(r.worker)], ['Detail', r => `<strong>${esc(r.title)}</strong><div class="meta">${words(r.kind)}${r.issuer ? ' · ' + esc(r.issuer) : ''}</div>`], ['Number', r => esc(r.reference || '–')], ['Valid to', r => day(r.expires_on) || '–'],
+  ['Status', r => `${r.status === 'seen' ? tag('Seen', 'green') : r.status === 'declined' ? tag('Declined', 'red') : tag(r.document_path ? 'Waiting' : 'No document', 'grey')}${r.reviewed_by ? `<div class="meta">${esc(r.reviewed_by)}, ${day(r.reviewed_at)}</div>` : ''}${r.review_note ? `<div class="meta">${esc(r.review_note)}</div>` : ''}`],
+  ['', r => r.document_path ? button('askDocument', 'Look at document', r) : '']
+ ],
  log:[
   ['When', r => new Date(r.created_at).toLocaleString('en-AU')], ['Administrator', r => esc(r.admin)], ['Action', r => words(r.action)], ['Details', r => esc(Object.entries(r.details).filter(([, v]) => v !== null && v !== '').map(([k, v]) => `${words(k)}: ${v}`).join(', '))], ['Record', r => `<span class="meta">${esc(r.target_id)}</span>`]
  ]
@@ -119,12 +138,14 @@ async function draw() {
  try {
   if (page === 'overview') return await overview(view);
   if (page === 'settings') return await settings(view);
-  view.innerHTML = `<div class="panel"><h2>${TABS.find(t => t[0] === page)[1]}</h2>${page === 'log' ? '' : `<label for="find">Search</label><input id="find" value="${esc(search)}" placeholder="Name, email or job">`}<div id="list"><p class="muted">Loading…</p></div></div>`;
+  view.innerHTML = `<div class="panel"><h2>${TABS.find(t => t[0] === page)[1]}</h2>${page === 'log' ? '' : `<label for="find">Search</label><input id="find" value="${esc(search)}" placeholder="Name, email or job">`}${VIEWS[page] ? `<label for="which">Show</label><select id="which">${VIEWS[page][1].map(([, name], i) => `<option value="${i}"${i === which ? ' selected' : ''}>${name}</option>`).join('')}</select>` : ''}<div id="list"><p class="muted">Loading…</p></div></div>`;
   await drawList(page);
  } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`; }
 }
 async function drawList(page) {
- const rows = await rpc('admin_list', {p_kind:page, p_search:search});
+ const own = VIEWS[page];
+ const rows = await (own ? rpc(own[0], {p_view:own[1][which][0], p_search:search}) : rpc('admin_list', {p_kind:page, p_search:search}));
+ rowsShown = rows;
  if ($('list') && (location.hash.slice(1) === page)) $('list').innerHTML = table(LISTS[page], rows) + (rows.length === 200 ? '<p class="muted">Showing the first 200. Search to narrow this down.</p>' : '');
 }
 
@@ -141,6 +162,13 @@ listen({
  askRefund: d => openModal(`<h2>Refund the customer</h2><p>The worker’s share and TaskMate’s commission go back in the same proportion. This cannot be undone.</p><form data-form="refund"><input type="hidden" name="id" value="${esc(d.id)}">
   <label for="back">Job price to refund (AUD), up to ${money(d.job)}</label><input id="back" name="back" type="number" min="0" max="${d.job / 100}" step="0.01" required value="${d.job / 100}">
   ${Number(d.fee) ? `<label class="check"><input type="checkbox" name="fee"> Also return the ${money(d.fee)} booking fee</label><p class="muted">Return it if TaskMate made a mistake or the law requires it. Stripe keeps its card fee on every refund, so TaskMate pays that itself when the booking fee is returned.</p>` : ''}${formEnd('Send refund')}</form>`),
+ askReview: d => openModal(`<h2>${{hide:'Hide this review', restore:'Show this review again', keep:'Keep this review'}[d.do]}</h2><p>${{hide:'It stops showing on the profile and in the star rating. The record is kept and can be shown again.', restore:'It shows on the profile and counts in the star rating again.', keep:'It stays on the profile and the open reports are closed.'}[d.do]}</p>${form('moderateReview', d.id, '', 'Save', `<input type="hidden" name="do" value="${esc(d.do)}">`)}`),
+ async askDocument(d) {
+  const row = rowsShown.find(x => x.id === d.id), {data:link, error} = await db.storage.from('worker-documents').createSignedUrl(row.document_path, 300);
+  if (error) throw new Error('The document could not be opened. Refresh the page and try again.');
+  openModal(`<h2>${esc(row.title)}</h2><p>${esc(row.worker)}${row.reference ? `<br><span class="muted">Number: ${esc(row.reference)}</span>` : ''}</p><p><a class="btn secondary" href="${esc(link.signedUrl)}" target="_blank" rel="noopener">Open document</a></p><p class="muted">This private link works for five minutes.</p>
+   ${form('document', row.id, '<label for="how">Decision</label><select id="how" name="how"><option value="seen">It matches. Show “Document seen by TaskMate”.</option><option value="declined">It does not match. Hide this detail and tell the worker why.</option></select><p class="muted">If you decline it, the worker sees your note.</p>', 'Save', `<input type="hidden" name="path" value="${esc(row.document_path)}">`)}`);
+ },
  askEndMembership: d => openModal(`<h2>Stop this membership renewing?</h2><p>The member keeps their benefits until the end of the time they paid for.</p><div class="formerror"></div><button class="btn danger" data-action="endMembership" data-id="${esc(d.id)}">Stop renewal</button>`),
  endMembership: async d => { await api('admin/payments/cancel-membership', {subscriptionId:d.id}); await done('Stripe will not renew this membership. This list updates when Stripe confirms it.'); },
  askMode: d => openModal(`<h2>Switch to ${d.live ? 'live' : 'test'} records?</h2><p>Dashboards, tiers and memberships will count only ${d.live ? 'live' : 'test'} payments.</p><div class="formerror"></div><button class="btn" data-action="switchMode">Switch</button>`),
@@ -151,6 +179,8 @@ listen({
  suspend: async f => { await rpc('admin_set_suspended', {p_user:f.id, p_suspended:Boolean(f.on), p_note:f.note}); await done('Account updated.'); },
  resolve: async f => { await rpc('admin_resolve_dispute', {p_dispute:f.id, p_resolution:f.how, p_note:f.note}); await done('Dispute resolved.'); },
  outcome: async f => { await rpc('admin_set_cancellation_outcome', {p_booking:f.id, p_outcome:f.how, p_note:f.note}); await done('Booking updated.'); },
+ moderateReview: async f => { await rpc('admin_moderate_review', {p_review:f.id, p_action:f.do, p_note:f.note}); await done('Review updated.'); },
+ document: async f => { await rpc('admin_check_credential', {p_id:f.id, p_seen:f.how === 'seen', p_document:f.path, p_note:f.note}); await done('Decision saved.'); },
  fraud: async f => { await rpc('admin_flag_payment', {p_payment:f.id, p_fraud:Boolean(f.on), p_note:f.note}); await done('Payment updated.'); }
 });
 
@@ -160,7 +190,12 @@ document.addEventListener('input', event => {
  search = event.target.value.trim(); clearTimeout(typing);
  typing = setTimeout(() => drawList(location.hash.slice(1)).catch(e => say(e.message, 'error')), 300);
 });
-window.addEventListener('hashchange', () => { search = ''; say(''); closeModal(); draw(); });
+document.addEventListener('change', event => {
+ if (event.target.id !== 'which') return;
+ which = Number(event.target.value);
+ drawList(location.hash.slice(1)).catch(e => say(e.message, 'error'));
+});
+window.addEventListener('hashchange', () => { search = ''; which = 0; say(''); closeModal(); draw(); });
 
 const {data} = db ? await db.auth.getSession() : {data:{}};
 let allowed = false;
