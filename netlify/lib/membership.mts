@@ -34,7 +34,7 @@ export async function findOrCreatePrice(stripe: Stripe, interval: Interval): Pro
     (await stripe.products.create(
       {
         name: PRODUCT_NAME,
-        description: 'Optional membership: Gold status, Professional badge, featured listing and 14% commission.',
+        description: 'Optional membership: Gold badge, featured listing, quotes shown first, up to 12 portfolio photos and a protected 14% commission rate.',
         metadata: { taskmate: PRODUCT_TAG },
       },
       { idempotencyKey: 'taskmate-professional-gold-product' },
