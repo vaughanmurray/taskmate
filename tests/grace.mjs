@@ -1,0 +1,37 @@
+// The commission rate when a grace period ends, before and after supabase/needs-approval/4_gold_membership_protection.sql.
+// Uses its own throwaway database, which it changes itself. Run "node run.mjs database" once first, then:
+//   node --experimental-transform-types --no-warnings grace.mjs timing
+import fs from 'node:fs'
+import { booking, eq, main, one, payment, q, sql, user } from './lib.mjs'
+
+const file = (name) => fs.readFileSync(new URL(`../supabase/needs-approval/${name}.sql`, import.meta.url), 'utf8')
+const functions = async () => (await q("select oid::regprocedure::text as name, md5(prosrc) as body from pg_proc where pronamespace in ('public'::regnamespace, 'private'::regnamespace) order by 1"))
+
+await main({
+  async timing() {
+    const customer = await user('Casey Customer'), member = await user('Gold Memberworker'), free = await user('Free Plainworker')
+    await q(`insert into professional_subscriptions (user_id, stripe_subscription_id, stripe_customer_id, plan_interval, status, paid_until, livemode)
+      values ($1::uuid, 'sub_local_' || ($1::uuid)::text, 'cus_local', 'month', 'active', now() + interval '10 days', false)`, [member.id])
+    const platinum = (person, ends) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, 4, now(), now() - interval '30 days', now() + $2::interval)
+      on conflict (worker_id) do update set tier_rank = 4, grace_started_at = excluded.grace_started_at, grace_ends_at = excluded.grace_ends_at`, [person.id, ends])
+    const charged = async (person) => (await payment(await booking(customer, person, 10000))).commission_rate_bps
+
+    const before = await functions()
+    await platinum(member, '-1 hour')
+    eq('without the change, the first job after the grace period keeps the old rate', await charged(member), 1190)
+
+    await sql.query(file('4_gold_membership_protection'))
+    for (const [name, person, after] of [['paid Gold member', member, 1400], ['non-member', free, 1800]]) {
+      await platinum(person, '1 hour')
+      eq(`${name}: Platinum rate during the grace period`, await charged(person), 1190)
+      await platinum(person, '-1 hour')
+      eq(`${name}: right rate as soon as the grace period ends`, await charged(person), after)
+      eq(`${name}: and on the next job`, await charged(person), after)
+      eq(`${name}: history says if the membership protected the rate`,
+        (await one("select protected from tier_history where worker_id = $1 and event = 'downgraded' order by id desc limit 1", [person.id])).protected, person === member)
+    }
+
+    await sql.query(file('undo/4_gold_membership_protection_undo'))
+    eq('the undo file puts every function back exactly', await functions(), before)
+  },
+})

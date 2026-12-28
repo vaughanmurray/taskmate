@@ -42,7 +42,7 @@ const LISTS = {
  ],
  workers:[
   ['Worker', r => `${esc(r.display_name)}${r.professional ? '<br>' + tag('★ Professional Gold', 'gold') : ''}`],
-  ['Tier', r => `${esc(r.tier)}${r.grace_ends_at ? `<div class="meta">Grace until ${day(r.grace_ends_at)}</div>` : ''}`], ['Commission', r => percent(r.commission_bps), 'num'],
+  ['Free tier', r => `${esc(r.tier)}${r.grace_ends_at ? `<div class="meta">Grace until ${day(r.grace_ends_at)}</div>` : ''}`], ['Commission', r => percent(r.commission_bps), 'num'],
   ['30-day earnings', r => money(r.earnings_cents), 'num'], ['Completion', r => `${percent(r.completion_bps)}<div class="meta">${r.completed_count} of ${r.eligible_count}</div>`, 'num'],
   ['Payouts', r => r.payouts_enabled ? tag('Ready', 'green') : tag('Not set up', 'grey')]
  ],

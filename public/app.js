@@ -205,7 +205,7 @@ function avatar(w) {
 }
 function badges(w) {
  return `${w.professional ? '<span class="tag gold">★ Professional Gold</span>' : ''}
-  <span class="tag">${esc(w.tier)} tier</span>
+  ${w.professional && w.tier_rank < 3 ? '' : `<span class="tag">${esc(w.tier)} tier</span>`}
   ${w.review_count ? `<span class="tag green">★ ${esc(w.rating)} (${w.review_count})</span>` : '<span class="tag grey">No reviews yet</span>'}
   <span class="tag grey">${w.completed_jobs} job${w.completed_jobs === 1 ? '' : 's'} done</span>`;
 }
@@ -356,11 +356,11 @@ function bookingCard(b) {
   <div>${buttons}</div></article>`;
 }
 
-function tierCards(tiers, currentRank) {
+function tierCards(tiers, currentRank, label = 'Your tier') {
  return `<div class="grid4">${tiers.map(t => `<div class="box${t.rank === currentRank ? ' now' : ''}">
   <h3>${esc(t.name)}</h3><div class="big">${percent(t.commission_bps)}</div><div class="muted">commission</div>
   <p>${t.rank === 1 ? 'Where every worker starts.' : `Earn ${money(t.min_earnings_cents)}+ in 30 days and complete ${percent(t.min_completion_bps)}+ of accepted jobs.`}</p>
-  <span class="tag green">Free to earn</span>${t.rank === currentRank ? ' <span class="tag">Your tier</span>' : ''}</div>`).join('')}</div>`;
+  <span class="tag green">Free to earn</span>${t.rank === currentRank ? ` <span class="tag">${label}</span>` : ''}</div>`).join('')}</div>`;
 }
 
 const JOB_LABEL = {open:'Open for quotes',assigned:'Worker chosen',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled',disputed:'Problem reported'};
@@ -532,7 +532,10 @@ const pages = {
   if (!user) return view.innerHTML = needLogin('Log in to open your Worker Dashboard.', 'worker');
   if (!isWorker()) return view.innerHTML = activatePanel('worker');
   const [d, bookings] = await Promise.all([rpc('worker_dashboard'), rpc('my_bookings')]);
-  const t = d.tier, tier = d.tiers.find(x => x.rank === t.tier_rank), next = d.tiers.find(x => x.rank === t.tier_rank + 1);
+  const t = d.tier, tier = d.tiers.find(x => x.rank === t.tier_rank), next = d.tiers.find(x => x.commission_bps < d.commission_bps);
+  // The paid membership keeps the Gold rate when the free tier alone would cost more. It never changes the free tier.
+  const kept = d.professional && tier.commission_bps > d.commission_bps;
+  const tierName = rank => esc(d.tiers.find(x => x.rank === rank)?.name);
   const paid = bookings.filter(b => b.role === 'worker' && b.payment && b.payment.status !== 'cancelled');
   const waiting = bookings.filter(b => b.role === 'worker' && b.stage === 'pending');
   const listed = profile.bio && profile.skills.length;
@@ -543,11 +546,13 @@ const pages = {
    ${taskPanel([...waiting.map(b => ['Accept or decline this job', b.title, '#bookings/worker']),
     ...bookings.filter(b => b.role === 'worker' && b.can_review).map(b => ['Review the customer', b.title, '#bookings/worker'])])}
    ${t.grace_ends_at ? `<div class="warn"><strong>Your ${esc(tier.name)} tier is protected until ${day(t.grace_ends_at)}.</strong> Your recent results are below the ${esc(tier.name)} requirements. Meet them again by then to keep your tier.</div>` : ''}
+   ${t.grace_ends_at ? `<p>${kept ? `Your membership keeps your commission at ${percent(d.commission_bps)} either way.`
+    : d.professional ? 'If you do not meet them in time, your membership keeps you on Gold at 14%.' : 'If you do not meet them in time, you move to the free tier your results match.'}</p>` : ''}
    <div class="grid3" style="margin-bottom:18px">
     <div class="box now"><div class="muted">Your commission rate</div><div class="big">${percent(d.commission_bps)}</div>
-     <div>${d.professional && tier.commission_bps > d.commission_bps ? 'Professional Gold rate' : `${esc(tier.name)} tier rate`}${d.gst_enabled ? ' + GST' : ''}</div></div>
-    <div class="box"><div class="muted">Achievement tier</div><div class="big">${esc(tier.name)}</div>
-     <div>Since ${day(t.tier_since)}</div>${d.professional ? '<span class="tag gold">★ Professional Gold member</span>' : ''}</div>
+     <div>${kept ? 'Protected by your Gold membership' : `${esc(tier.name)} tier rate`}${d.gst_enabled ? ' + GST' : ''}</div></div>
+    <div class="box"><div class="muted">${kept ? 'Your level' : 'Your free tier'}</div><div class="big">${kept ? 'Gold' : esc(tier.name)}</div>
+     <div>${kept ? `From your paid membership. Free tier earned: ${esc(tier.name)}` : `Since ${day(t.tier_since)}`}</div>${d.professional ? '<span class="tag gold">★ Professional Gold member</span>' : ''}</div>
     <div class="box"><div class="muted">Paid jobs, last 30 days</div><div class="big">${money(t.earnings_cents)}</div>
      <div>Completion rate: ${percent(t.completion_bps)}</div></div></div>
    <div class="panel"><h2>${next ? `Your progress to ${esc(next.name)}` : 'You are at the top tier'}</h2>
@@ -555,14 +560,15 @@ const pages = {
       <div class="meta">${money(t.earnings_cents)} of ${money(next.min_earnings_cents)}${t.earnings_cents < next.min_earnings_cents ? ` · ${money(next.min_earnings_cents - t.earnings_cents)} to go` : ' · Met'}</div></div>
      <div><strong>Completion rate</strong>${bar(t.completion_bps || 0, next.min_completion_bps)}
       <div class="meta">${percent(t.completion_bps)} of ${percent(next.min_completion_bps)} needed${(t.completion_bps || 0) >= next.min_completion_bps ? ' · Met' : ''}</div></div></div>
-     <p>Reach both to move to ${percent(next.commission_bps)} commission. It is automatic and free.</p>` : `<p>Keep your results up to stay on ${percent(tier.commission_bps)}.</p>`}
+     <p>Reach both to move to ${percent(next.commission_bps)} commission. It is automatic and free.${kept ? ` If your membership ends, you pay the rate of the free tier you have earned, which is ${esc(tier.name)} at ${percent(tier.commission_bps)} today.` : ''}</p>` : `<p>Keep your results up to stay on ${percent(tier.commission_bps)}.</p>`}
     <details><summary>How this is worked out</summary><ul>
      <li>Earnings are the full price of jobs that customers confirmed and paid for in the last 30 days. Refunded, disputed and fraudulent payments do not count.</li>
      <li>Completion rate covers jobs you accepted over the last ${d.completion_window_days} days: ${t.completed_count} completed out of ${t.eligible_count}.</li>
      <li>Counted against you: cancelling a job you accepted, a customer cancelling because you were unavailable, a dispute decided against you, and work left unfinished more than ${d.overdue_days} days after the booked date.</li>
      <li>Not counted: declining a job before you accept it, a customer changing their mind, and open disputes.</li>
-     <li>If your results drop, you keep your tier for a 30-day grace period.</li></ul></details>
-    ${d.history.length ? `<details><summary>Tier history</summary><ul>${d.history.map(h => `<li>${day(h.created_at)}: ${EVENT[h.event]} ${esc(d.tiers.find(x => x.rank === h.to_rank).name)}</li>`).join('')}</ul></details>` : ''}</div>
+     <li>If your results drop, you keep your tier for a 30-day grace period. We check again when it ends.</li>
+     <li>A paid Gold membership is separate from the free Gold tier. While it is paid, your commission is never more than 14%.</li></ul></details>
+    ${d.history.length ? `<details><summary>Tier history</summary><ul>${d.history.map(h => `<li>${day(h.created_at)}: ${h.protected ? `${tierName(h.from_rank)} tier ended. Your membership kept you on Gold at 14%. Free tier:` : EVENT[h.event]} ${tierName(h.to_rank)}</li>`).join('')}</ul></details>` : ''}</div>
    <div class="panel"><h2>Payouts</h2><div id="payouts"><p class="muted">Checking your payout account…</p></div></div>
    <div class="panel"><h2>Earnings and commission</h2><div class="grid3">
      <div><div class="muted">Customers paid</div><div class="big">${money(d.totals.paid_cents)}</div></div>
@@ -584,18 +590,21 @@ const pages = {
   const buy = (interval, price, per, note) => `<div class="option"><div class="big">${price}</div><div>${per}</div><p class="muted">${note}</p>
     ${live ? '' : user && isWorker() ? `<button class="btn" data-action="askJoin" data-interval="${interval}">Choose ${interval === 'month' ? 'monthly' : 'annual'}</button>` : ''}</div>`;
   view.innerHTML = `<div class="panel"><h2>Four tiers, all free to earn</h2>
-    <p>Every worker starts at Bronze. Do good work and your commission drops automatically. You never need to buy anything to move up.</p>${tierCards(tiers, d?.tier.tier_rank)}</div>
+    <p>Every worker starts at Bronze. Do good work and your commission drops automatically. You never need to buy anything to move up.</p>${tierCards(tiers, d?.tier.tier_rank, d?.professional ? 'Your free tier' : undefined)}</div>
    <section class="pro"><span class="tag gold">OPTIONAL MEMBERSHIP</span><h2>TaskMate Professional – Gold</h2>
     <p>For workers who want to stand out from day one. This is the only paid membership on TaskMate, and you can earn every tier without it.</p>
     <ul><li>14% commission straight away, or 11.9% once you earn Platinum</li><li>A gold Professional badge on your profile and quotes</li><li>Featured listing in Find workers, above other workers</li><li>Your quotes are listed first for customers</li><li>Up to 12 portfolio photos on your profile instead of 4</li></ul>
     ${status}
+    <h3>Your 14% rate is protected</h3>
+    <p>You can still earn Platinum for free and pay 11.9%. If you later stop meeting the Platinum requirements and the 30-day grace period ends, you go back to Gold at 14%. You do not drop to Bronze at 18% while your membership is paid.</p>
+    <p class="muted">This paid membership is not the free Gold tier, which any worker can earn. If your membership ends, you pay the rate of the free tier you have earned.</p>
     <div class="price-switch">${buy('month', '$179', 'AUD per month', 'Renews every month until you cancel.')}${buy('year', '$1,790', 'AUD per year', 'Renews every year. Saves $358 on 12 monthly payments.')}</div>
     ${live ? `<button class="btn secondary" data-action="updateCard">Update card or see invoices</button>
       ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership" data-now="' + (OVERDUE.includes(s.status) ? '1' : '') + '">Cancel membership</button>'}` : ''}
     ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="worker">Create a free account</button>' : !isWorker() ? `<p class="muted">Activate worker access on this account to join.</p>${activateButton('worker')}` : ''}</section>
    ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
      d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded',disputed:'Disputed'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
-   <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of each job after the customer pays. No job, no fee.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
+   <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of each job after the customer pays. No job, no fee.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>If your results drop below your tier, you have 30 days to recover before it changes.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
  },
 
  async profile(view) {
