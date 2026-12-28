@@ -2,44 +2,89 @@ import type { Config, Context } from '@netlify/functions'
 import { database, isMainProject, requireSameMode, run, stripeClient } from '../lib/server.mts'
 import { catchUp, recordJobPayment, syncPayouts } from '../lib/payments.mts'
 import { refreshAccount } from '../lib/connect.mts'
-import { catchUpInvoices } from '../lib/membership.mts'
+import { catchUpEvents } from '../lib/events.mts'
+import { catchUpInvoices, stopRenewals } from '../lib/membership.mts'
 
-/** Hourly safety net: finds payments a webhook missed, retries anything that failed, and records bank payouts to workers. */
+const HOUR = 3_600_000
+/** Netlify stops scheduled work after 30 seconds. No new step starts after this, so the last one can finish. */
+const STOP_AFTER = 20_000
+
+/**
+ * Hourly safety net: finds anything a webhook missed, retries what failed, and records bank payouts to workers.
+ * The most important work comes first. Anything there was no time for is first in line an hour later.
+ */
 export default async (_req: Request, context: Context) => {
   if (!isMainProject(context)) return
+  const started = Date.now()
+  const hasTime = () => Date.now() - started < STOP_AFTER
   const db = database()
   const { stripe, livemode } = stripeClient()
   await requireSameMode(db, livemode)
+  // Once a day, at 3:20 am in Brisbane, it looks further back.
+  const daily = new Date().getUTCHours() === 17
+  const ago = (hours: number) => new Date(started - hours * HOUR).toISOString()
+
   const attempt = async (what: string, work: () => Promise<unknown>) => {
-    try { await work() } catch (error) { console.error('Payment check', what, error) }
+    try { return await work() } catch (error) { console.error('Payment check', what, error) }
+  }
+  /** A few at a time: quicker than one by one, and well under Stripe's limits. Returns how many were reached. */
+  const each = async <T,>(rows: T[], what: (row: T) => string, work: (row: T) => Promise<unknown>) => {
+    let next = 0
+    const lane = async () => {
+      while (next < rows.length && hasTime()) {
+        const row = rows[next++]
+        await attempt(what(row), () => work(row))
+      }
+    }
+    await Promise.all([lane(), lane(), lane(), lane()])
+    return next
   }
 
+  // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
+  const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, hasTime))
+
+  // 2. Worker money that could not be moved last time.
+  const stuck = await run(
+    db.from('payments').select('id, stripe_payment_intent_id').not('attention', 'is', null).eq('status', 'paid').eq('livemode', livemode).order('updated_at').limit(50),
+  )
+  await each(stuck, (row) => row.id, (row) => catchUp(stripe, db, row.stripe_payment_intent_id, true))
+
+  // 3. Checkouts still open. Stripe closes them after a day, so older ones can never be paid.
   const waiting = await run(
     db.from('payments').select('id, stripe_checkout_session_id').eq('status', 'pending').eq('livemode', livemode)
-      .not('stripe_checkout_session_id', 'is', null).order('updated_at', { ascending: false }).limit(50),
+      .not('stripe_checkout_session_id', 'is', null).gte('updated_at', ago(48)).order('updated_at', { ascending: false }).limit(50),
   )
-  for (const row of waiting) {
-    await attempt(row.id, async () => recordJobPayment(stripe, db, await stripe.checkout.sessions.retrieve(row.stripe_checkout_session_id)))
-  }
+  await each(waiting, (row) => row.id, async (row) => recordJobPayment(stripe, db, await stripe.checkout.sessions.retrieve(row.stripe_checkout_session_id)))
 
-  const stuck = await run(
-    db.from('payments').select('id, stripe_payment_intent_id').not('attention', 'is', null).eq('status', 'paid').eq('livemode', livemode).limit(50),
+  // 4. Suspended accounts must not be charged again for a membership they cannot use.
+  const renewing = await run(
+    db.from('professional_subscriptions').select('user_id').eq('livemode', livemode).eq('cancel_at_period_end', false)
+      .not('status', 'in', '("canceled","incomplete_expired")'),
   )
-  for (const row of stuck) await attempt(row.id, () => catchUp(stripe, db, row.stripe_payment_intent_id, true))
+  const suspended = renewing.length
+    ? await run(db.from('profiles').select('id').in('id', [...new Set(renewing.map((row) => row.user_id))]).not('suspended_at', 'is', null))
+    : []
+  await each(suspended, (row) => row.id, (row) => stopRenewals(stripe, db, row.id, livemode))
 
-  // Stripe retries a failed renewal for weeks, so look back over a month.
-  await attempt('memberships', () => catchUpInvoices(stripe, db, { created: { gte: Math.floor(Date.now() / 1000) - 35 * 86400 } }))
+  // 5. Stripe retries a failed renewal for weeks, so once a day look back over a month.
+  if (daily) await attempt('memberships', () => catchUpInvoices(stripe, db, { created: { gte: Math.floor(started / 1000) - 35 * 86400 } }))
 
-  const accounts = await run(
-    db.from('stripe_accounts').select('worker_id').eq('livemode', livemode).order('updated_at').limit(50),
-  )
-  for (const row of accounts) {
-    await attempt(row.worker_id, async () => {
-      const account = await refreshAccount(stripe, db, row.worker_id, livemode)
-      if (account) await syncPayouts(stripe, db, row.worker_id, account.id, livemode)
-    })
-  }
-  console.log(`Checked ${waiting.length} waiting payments, ${stuck.length} retries and ${accounts.length} payout accounts`)
+  // 6. Payout accounts. Only workers with money on its way to their bank need checking every hour. The rest are checked once a day.
+  const [unpaidOut, moving, old] = await Promise.all([
+    run(db.from('worker_transfers').select('worker_id').eq('livemode', livemode).eq('kind', 'sent').is('payout_id', null).gte('created_at', ago(21 * 24)).limit(500)),
+    run(db.from('worker_payouts').select('worker_id').eq('livemode', livemode).in('status', ['pending', 'in_transit']).limit(500)),
+    run(db.from('stripe_accounts').select('worker_id').eq('livemode', livemode).lt('updated_at', ago(24)).order('updated_at').limit(100)),
+  ])
+  const active = [...new Set([...unpaidOut, ...moving].map((row) => row.worker_id as string))]
+  const recent = active.length
+    ? await run(db.from('stripe_accounts').select('worker_id').eq('livemode', livemode).in('worker_id', active.slice(0, 200)).lt('updated_at', ago(0.8)).order('updated_at'))
+    : []
+  const accounts = [...new Set([...recent, ...old].map((row) => row.worker_id as string))]
+  const reached = await each(accounts, (id) => id, async (id) => {
+    const account = await refreshAccount(stripe, db, id, livemode)
+    if (account) await syncPayouts(stripe, db, id, account.id, livemode)
+  })
+  console.log(`Handled ${missed ?? 0} missed events, ${stuck.length} retries, ${waiting.length} open checkouts, ${suspended.length} suspended members and ${reached} of ${accounts.length} payout accounts in ${((Date.now() - started) / 1000).toFixed(1)}s`)
 }
 
 export const config: Config = { schedule: '20 * * * *' }

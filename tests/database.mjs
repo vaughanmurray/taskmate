@@ -1,0 +1,188 @@
+// Commission rules, permissions and private information. Uses the throwaway database only, apart from the last few checks.
+import { admin, booking, call, check, context, env, eq, hook, main, one, payment, q, refused, rpc, sql, user, visitor } from './lib.mjs'
+
+const NEXT = process.env.TEST_TEMPLATE !== 'taskmate_live'
+const tier = (person, rank) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, $2, now(), now(), now() + interval '20 days')
+  on conflict (worker_id) do update set tier_rank = excluded.tier_rank, last_reviewed_at = now()`, [person.id, rank])
+const gold = (person) => q(`insert into professional_subscriptions (user_id, stripe_subscription_id, stripe_customer_id, plan_interval, status, paid_until, livemode)
+  values ($1::uuid, 'sub_local_' || ($1::uuid)::text, 'cus_local', 'month', 'active', now() + interval '10 days', false)`, [person.id])
+/** Runs SQL as a signed-in member, the way Supabase does for files and direct reads. */
+async function as(person, text, values) {
+  const db = await sql.connect()
+  try {
+    await db.query('begin')
+    await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(person.id ? { sub: person.id, role: 'authenticated' } : { role: 'anon' })])
+    await db.query(`set local role ${person.id ? 'authenticated' : 'anon'}`)
+    return (await db.query(text, values)).rows
+  } finally { await db.query('rollback'); db.release() }
+}
+
+await main({
+  async commissionRules() {
+    const customer = await user('Casey Customer')
+    eq('booking fee is 3%, minimum $2', (await visitor.db.rpc('pricing')).data, { min_job_cents: 2000, booking_fee_bps: 300, booking_fee_min_cents: 200 })
+    eq('tier rates', (await q('select code, commission_bps from achievement_tiers order by rank').catch(() => q('select name as code, commission_bps from achievement_tiers order by rank'))).map((t) => t.commission_bps), [1800, 1600, 1400, 1190])
+    for (const [rank, name, bps] of [[1, 'Bronze', 1800], [2, 'Silver', 1600], [3, 'Gold', 1400], [4, 'Platinum', 1190]]) {
+      const person = await user(`Tier ${name}worker`)
+      await tier(person, rank)
+      for (const cents of [2000, 6000, 50000, 12345]) {
+        const p = await payment(await booking(customer, person, cents)), commission = Math.round(cents * bps / 1e4)
+        eq(`${name}, $${cents / 100}`, [p.commission_rate_bps, p.commission_cents, p.worker_payout_cents, p.booking_fee_cents, p.gst_cents], [bps, commission, cents - commission, Math.max(200, Math.round(cents * 0.03)), 0])
+      }
+    }
+    const member = await user('Gold Memberworker'), charged = async () => (await payment(await booking(customer, member, 10000))).commission_rate_bps
+    await tier(member, 1); await gold(member)
+    eq('a paid Gold member on Bronze pays 14%', await charged(), 1400)
+    await tier(member, 4)
+    eq('a paid Gold member who earns Platinum pays 11.9%', await charged(), 1190)
+    await tier(member, 1)
+    eq('losing Platinum while the membership is active goes to 14%, not 18%', await charged(), 1400)
+    await q('update professional_subscriptions set livemode = true')
+    eq('a membership from the other payment mode gives nothing', await charged(), 1800)
+    await q("update professional_subscriptions set livemode = false, paid_until = now() - interval '1 hour', cancel_at_period_end = true")
+    eq('an ended membership goes back to the earned tier', await charged(), 1800)
+    await q("update professional_subscriptions set paid_until = now() + interval '10 days', status = 'canceled'")
+    eq('a cancelled membership gives nothing, whatever date it has', await charged(), 1800)
+  },
+
+  async bookingRules() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
+    const { data } = await customer.db.from('jobs').insert({ title: 'Clean the gutters', description: 'Single storey house gutters', category: 'Cleaning', suburb: 'Ipswich', state: 'QLD', budget_cents: 9000 }).select('id').single()
+    await refused('a quote under $20', () => rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 1999, p_message: 'cheap one here' }), /between \$20/)
+    const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'I can do this one' })
+    await refused('booking at an out-of-date total', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 9000 }), /changed/)
+    await refused('someone else accepting the quote', () => rpc(other, 'book_quote', { p_quote: quote, p_total_cents: 9270 }), /not found/i)
+    await refused('quoting on your own job', () => rpc(customer, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'mine to do' }), /own job/)
+    const early = await booking(customer, person, 8000, 'confirmed')
+    await rpc(customer, 'cancel_booking', { p_booking: early.id, p_reason_code: 'plans_changed' })
+    eq('a customer cancelling first: nothing to pay, not held against the worker', [await payment(early) ?? null, (await one('select outcome from bookings where id = $1', [early.id])).outcome], [null, 'excluded'])
+    const walked = await booking(customer, person, 8000, 'in_progress')
+    await rpc(person, 'cancel_booking', { p_booking: walked.id, p_reason_code: 'other' })
+    eq('a worker cancelling: counts against them and the job reopens', [(await one('select outcome from bookings where id = $1', [walked.id])).outcome, (await one('select status from jobs where id = $1', [walked.job])).status], ['worker_fault', 'open'])
+    const done = await booking(customer, person, 8000, 'awaiting')
+    await refused('cancelling after the work is done', () => rpc(customer, 'cancel_booking', { p_booking: done.id, p_reason_code: 'x' }), /no longer be cancelled/)
+    await refused('a worker confirming their own work', () => rpc(person, 'confirm_booking_done', { p_booking: done.id }), /not marked/)
+  },
+
+  async privateRecords() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
+    const b = await booking(customer, person, 30000), p = await payment(b)
+    await q("update bookings set cancel_reason = 'private words' where id = $1", [b.id])
+    await tier(person, 1); await gold(person)
+    await q("insert into membership_payments (user_id, amount_cents, stripe_invoice_id) values ($1, 17900, 'in_local')", [person.id])
+    await q("insert into stripe_accounts (worker_id, stripe_account_id) values ($1, 'acct_local')", [person.id])
+    await q("insert into worker_payouts (id, worker_id, stripe_account_id, amount_cents, status, livemode, created_at) values ('po_local', $1, 'acct_local', 100, 'paid', false, now())", [person.id])
+    for (const table of ['jobs', 'quotes', 'bookings', 'payments', 'profiles', 'professional_subscriptions', 'membership_payments', 'stripe_accounts', 'worker_payouts', 'worker_transfers', 'worker_tiers', 'tier_history', 'disputes', 'messages', 'reviews',
+      'worker_credentials', 'admin_users', 'admin_audit_log', 'platform_settings', 'stripe_customers', 'stripe_events', 'moderation_actions', 'message_flags']) {
+      const mine = (rows, who) => (rows ?? []).filter((row) => !Object.values(row).includes(who?.id)).length
+      const select = table === 'bookings' && NEXT ? 'id, customer_id, worker_id' : '*'
+      const [stranger, outside] = [await other.db.from(table).select(select), await visitor.db.from(table).select(select)]
+      eq(`${table}: a stranger and a visitor see nothing`, [mine(stranger.data, other), outside.data?.length ?? 0], [0, 0])
+    }
+    eq('a customer cannot see what TaskMate or the worker earned', (await customer.db.from('payments').select('id').eq('id', p.id)).data?.length ?? 0, 0)
+    if (NEXT) {
+      eq('a worker cannot read TaskMate’s own figures', (await person.db.from('payments').select('platform_net_cents')).error?.code, '42501')
+      eq('neither side can read why the other cancelled', [(await person.db.from('bookings').select('cancel_reason')).error?.code, (await customer.db.from('bookings').select('cancel_reason')).error?.code], ['42501', '42501'])
+    }
+    for (const [table, change] of [['payments', { status: 'paid' }], ['bookings', { agreed_amount_cents: 1 }], ['professional_subscriptions', { paid_until: '2099-01-01' }], ['stripe_accounts', { stripe_account_id: 'acct_x' }], ['worker_tiers', { tier_rank: 4 }],
+      ['platform_settings', { booking_fee_bps: 0 }], ['achievement_tiers', { commission_bps: 0 }], ['admin_users', { user_id: other.id }], ['membership_payments', { status: 'paid' }], ['worker_credentials', { status: 'seen' }], ['profiles', { suspended_at: null }]]) {
+      const key = { payments: 'worker_id', bookings: 'worker_id', professional_subscriptions: 'user_id', membership_payments: 'user_id', admin_users: 'user_id', platform_settings: 'id', achievement_tiers: 'rank', profiles: 'id' }[table] ?? 'worker_id'
+      const answer = await person.db.from(table).update(change).eq(key, { platform_settings: true, achievement_tiers: 1 }[table] ?? person.id)
+      check(`a member cannot change ${table}`, answer.error?.code === '42501', answer)
+    }
+    eq('a member cannot make themselves an administrator', (await person.db.from('admin_users').insert({ user_id: person.id })).error?.code, '42501')
+    const changed = await other.db.from('profiles').update({ bio: 'hacked' }).eq('id', person.id).select()
+    eq('a member cannot edit another profile', changed.data?.length ?? 0, 0)
+  },
+
+  async functionsAndAdmins() {
+    const person = await user('Wren Worker'), boss = await admin()
+    const all = await q("select p.proname as name, pg_get_function_identity_arguments(p.oid) as args, has_function_privilege('anon', p.oid, 'execute') as anyone, has_function_privilege('authenticated', p.oid, 'execute') as member from pg_proc p where pronamespace = 'public'::regnamespace")
+    eq('visitors can only use the five public functions', all.filter((f) => f.anyone).map((f) => f.name).sort(), ['browse_jobs', 'list_workers', 'payments_are_live', 'pricing', 'worker_profile'])
+    eq('no member can use a server function', all.filter((f) => /^svc_/.test(f.name) && (f.member || f.anyone)).map((f) => f.name), [])
+    const closed = await q("select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity")
+    eq('every table has access rules switched on', closed, [])
+    const loose = await q("select proname from pg_proc where pronamespace in ('public'::regnamespace, 'private'::regnamespace) and prosecdef and not coalesce(proconfig::text, '') like '%search_path=%'")
+    eq('no privileged function can be tricked by a look-alike table', loose, [])
+    const sample = { uuid: "'00000000-0000-0000-0000-000000000000'", integer: '1', boolean: 'true', text: "'x'", bigint: '1' }
+    const failures = []
+    for (const f of all.filter((x) => /^admin_/.test(x.name))) {
+      const args = f.args.split(', ').filter(Boolean).map((a) => `${a.split(' ')[0]} => ${sample[a.split(' ').slice(1).join(' ')] ?? 'null'}`).join(', ')
+      await as(person, `select public.${f.name}(${args})`).then(() => failures.push(f.name), (error) => { if (error.code !== '42501') failures.push(`${f.name}: ${error.message}`) })
+    }
+    eq(`a member is refused by all ${all.filter((x) => /^admin_/.test(x.name)).length} administrator functions`, failures, [])
+    eq('an administrator is recognised', [await rpc(boss, 'am_i_admin'), await rpc(person, 'am_i_admin')], [true, false])
+    await q('update profiles set suspended_at = now() where id = $1', [boss.id])
+    if (NEXT) eq('a suspended administrator loses access', await rpc(boss, 'am_i_admin'), false)
+    eq('a suspended administrator cannot move money', (await call('admin-payments', boss, {}, 'refund-job')).http, 403)
+    if (NEXT) {
+      const open = await q("select p.proname from pg_proc p where pronamespace = 'private'::regnamespace and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1")
+      eq('only the six helpers that access rules need are open to members', open.map((f) => f.proname), ['can_see_job', 'document_in_use', 'file_count', 'is_active', 'is_admin', 'is_job_worker'])
+      const spare = await q("select distinct relname, privilege_type from information_schema.role_table_grants g join pg_class c on c.relname = g.table_name where g.table_schema = 'public' and grantee in ('anon', 'authenticated') and privilege_type in ('DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')")
+      eq('members cannot delete or empty any table', spare, [])
+    }
+  },
+
+  async privateFiles() {
+    const person = await user('Wren Worker'), other = await user('Other Worker'), customer = await user('Casey Customer'), boss = await admin()
+    const doc = `${person.id}/11111111-1111-1111-1111-111111111111.pdf`
+    const put = (who, bucket, name) => as(who, 'insert into storage.objects (bucket_id, name) values ($1, $2) returning id', [bucket, name])
+    const count = async (who, name) => (await as(who, 'select 1 from storage.objects where name = $1', [name])).length
+    await q("insert into storage.objects (bucket_id, name) values ('worker-documents', $1)", [doc])
+    eq('a private document opens for its worker and an administrator only',
+      [await count(person, doc), await count(boss, doc), await count(other, doc), await count(customer, doc), await count({}, doc)], [1, 1, 0, 0, 0])
+    await refused('uploading a document into another worker’s folder', () => put(other, 'worker-documents', `${person.id}/x.pdf`), /row-level security/)
+    eq('another worker cannot delete it', (await as(other, 'delete from storage.objects where name = $1 returning id', [doc])).length, 0)
+    await rpc(person, 'save_credential', { p_id: null, p_kind: 'licence', p_title: 'Electrical licence', p_issuer: 'QBCC', p_reference: 'SECRET-123', p_expires: null, p_document: doc })
+    eq('a document in use cannot be deleted by mistake', (await as(person, 'delete from storage.objects where name = $1 returning id', [doc])).length, 0)
+    const [mine, theirs] = [await rpc(person, 'my_credentials'), await rpc(other, 'my_credentials')]
+    eq('a worker lists only their own documents', [mine.length, theirs.length], [1, 0])
+    check('the public profile leaves out the number and the document', !/SECRET-123|\.pdf/.test(JSON.stringify(await rpc(visitor, 'worker_profile', { p_worker: person.id }))))
+    const full = JSON.stringify([await rpc(visitor, 'worker_profile', { p_worker: person.id }), await rpc(visitor, 'list_workers', {})])
+    check('the public pages leave out the full name and email address', !full.includes('Wren Worker') && !full.includes(person.email), full.slice(0, 200))
+    const b = await booking(customer, person, 5000, 'pending')
+    const photo = `${b.job}/a.jpg`
+    await q("insert into storage.objects (bucket_id, name) values ('job-photos', $1)", [photo])
+    eq('photos of a booked job open for the customer and that worker only', [await count(customer, photo), await count(person, photo), await count(other, photo), await count({}, photo)], [1, 1, 0, 0])
+    if (NEXT) {
+      await q("insert into storage.objects (bucket_id, name) select 'worker-media', $1 || '/' || n || '.jpg' from generate_series(1, 30) n", [person.id])
+      await refused('more than 30 profile photos', () => put(person, 'worker-media', `${person.id}/one-more.jpg`), /row-level security/)
+      await q("insert into storage.objects (bucket_id, name) select 'worker-documents', $1 || '/' || n || '.jpg' from generate_series(1, 39) n", [person.id])
+      await refused('more than 40 private documents', () => put(person, 'worker-documents', `${person.id}/one-more.pdf`), /row-level security/)
+      eq('a member deletes their own photo and nobody else’s', [(await as(person, "delete from storage.objects where bucket_id = 'worker-media' and name = $1 returning id", [`${person.id}/1.jpg`])).length,
+        (await as(other, "delete from storage.objects where bucket_id = 'worker-media' and name = $1 returning id", [`${person.id}/2.jpg`])).length], [1, 0])
+    }
+    eq('a member can still add a photo of their own', (await put(other, 'worker-media', `${other.id}/a.jpg`)).length, 1)
+  },
+
+  async serverDoors() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
+    const b = await booking(customer, person, 30000), waiting = await booking(customer, person, 5000, 'awaiting')
+    for (const [fn, action] of [['pay-job'], ['confirm-payment'], ['membership', 'checkout'], ['membership', 'cancel'], ['payouts', 'start'], ['admin-payments', 'refund-job'], ['admin-payments', 'stop-renewals']]) eq(`${fn} ${action ?? ''} needs a login`, (await call(fn, null, {}, action)).http, 401)
+    for (const action of ['status', 'refund-job', 'cancel-membership', 'stop-renewals', 'use-current-mode']) eq(`a member cannot use admin ${action}`, (await call('admin-payments', person, {}, action)).http, 403)
+    eq('someone else cannot pay for or see a booking', [(await call('pay-job', other, { bookingId: b.id })).http, (await call('confirm-payment', other, { bookingId: b.id })).http, (await call('pay-job', person, { bookingId: b.id })).http], [404, 404, 404])
+    eq('a made-up booking', (await call('pay-job', customer, { bookingId: "' or 1=1" })).http, 400)
+    eq('paying before the work is confirmed', (await call('pay-job', customer, { bookingId: waiting.id })).http, 409)
+    eq('paying a worker with no payout account', (await call('pay-job', customer, { bookingId: b.id })).http, 409)
+    const event = { id: 'evt_x', object: 'event', type: 'checkout.session.completed', livemode: false, data: { object: {} } }
+    eq('a forged Stripe message', await hook(event, { secret: 'whsec_wrong' }), '400 Invalid signature')
+    eq('an old Stripe message sent again', await hook(event, { timestamp: Math.floor(Date.now() / 1000) - 3600 }), '400 Invalid signature')
+    eq('a live message while in test mode', await hook({ ...event, livemode: true }), '200 Ignored: other payment mode')
+    await q('update platform_settings set stripe_livemode = true')
+    eq('payments pause if the key and the records are in different modes', (await call('pay-job', customer, { bookingId: b.id })).http, 503)
+    await q('update platform_settings set stripe_livemode = false')
+    const { STRIPE_SECRET_KEY: key, SUPABASE_URL: url } = env
+    env.STRIPE_SECRET_KEY = 'sk_' + 'live_made_up'
+    eq('a live key that has not been approved', (await call('pay-job', customer, { bookingId: b.id })).error, 'Live payments have not been approved yet.')
+    env.STRIPE_LIVE_APPROVED = 'true'
+    for (const where of ['deploy-preview', 'branch-deploy', 'dev']) {
+      context.deploy.context = where
+      eq(`a live key on ${where}`, (await call('pay-job', customer, { bookingId: b.id })).error, 'Live payments only work on the published TaskMate website, not on a preview.')
+    }
+    env.STRIPE_SECRET_KEY = key; delete env.STRIPE_LIVE_APPROVED
+    env.SUPABASE_URL = 'https://ytlycbkgzlckbsxqkkus.supabase.co'
+    for (const fn of ['pay-job', 'confirm-payment', 'membership', 'payouts', 'admin-payments']) eq(`the customer database from a preview: ${fn}`, (await call(fn, customer, {}, 'cancel')).error, 'This is a preview. It is not connected to real TaskMate accounts.')
+    eq('and the webhook on a preview', await hook(event), '503 Payments are not available')
+    env.SUPABASE_URL = url; context.deploy.context = 'production'
+  },
+})
