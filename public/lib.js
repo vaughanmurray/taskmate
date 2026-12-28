@@ -1,4 +1,4 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { IS_PREVIEW, SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
 export const $ = id => document.getElementById(id);
 
@@ -19,15 +19,19 @@ export const today = () => new Date(Date.now() - new Date().getTimezoneOffset() 
 
 let client = null;
 try {
- client = window.supabase?.createClient(SUPABASE_URL, SUPABASE_KEY) ?? null;
+ if (SUPABASE_URL) client = window.supabase?.createClient(SUPABASE_URL, SUPABASE_KEY) ?? null;
 } catch (error) {
  console.error('Supabase could not start:', error);
 }
 export const db = client;
+/** Why there are no accounts to talk to. Only used when db is null. */
+export const unavailable = IS_PREVIEW && !SUPABASE_URL
+ ? 'This is a preview of TaskMate. To protect real customers it is not connected to any accounts, jobs or payments.'
+ : 'The account service did not load. Refresh the page and try again.';
 
 /** Unwraps a Supabase reply and turns problems into errors with a readable message. */
 export async function ok(query) {
- if (!db) throw new Error('The account service did not load. Refresh the page and try again.');
+ if (!db) throw new Error(unavailable);
  const {data, error} = await query;
  if (error) {
   if (error.code === 'P0001') throw new Error(error.message);
@@ -43,6 +47,7 @@ export const rpc = (name, args) => ok(db?.rpc(name, args));
 
 /** Calls one of TaskMate's own payment endpoints as the signed-in user. */
 export async function api(path, body = {}) {
+ if (!db) throw new Error(unavailable);
  const {data} = await db.auth.getSession();
  let response;
  try {

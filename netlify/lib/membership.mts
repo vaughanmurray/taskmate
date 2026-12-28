@@ -1,6 +1,7 @@
 import type Stripe from 'stripe'
 import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { protectLive, run } from './server.mts'
+import { catchUp } from './payments.mts'
 
 export type Interval = 'month' | 'year'
 
@@ -54,13 +55,14 @@ export async function findOrCreatePrice(stripe: Stripe, interval: Interval): Pro
   return created.id
 }
 
+export const findCustomer = async (db: SupabaseClient, userId: string, livemode: boolean): Promise<string | undefined> =>
+  (await run(db.from('stripe_customers').select('stripe_customer_id').eq('user_id', userId).eq('livemode', livemode).maybeSingle()))?.stripe_customer_id
+
 export async function findOrCreateCustomer(
   stripe: Stripe, db: SupabaseClient, user: User, name: string, livemode: boolean,
 ): Promise<string> {
-  const saved = await run(
-    db.from('stripe_customers').select('stripe_customer_id').eq('user_id', user.id).eq('livemode', livemode).maybeSingle(),
-  )
-  if (saved) return saved.stripe_customer_id
+  const saved = await findCustomer(db, user.id, livemode)
+  if (saved) return saved
   await protectLive(db, 'stripe_customers', 'user_id', user.id, livemode)
   const customer = await stripe.customers.create(
     { email: user.email, name, metadata: { taskmate_user_id: user.id } },
@@ -70,9 +72,17 @@ export async function findOrCreateCustomer(
   return customer.id
 }
 
-export async function findOpenSubscription(stripe: Stripe, customer: string) {
+export async function openSubscriptions(stripe: Stripe, customer: string) {
   const { data } = await stripe.subscriptions.list({ customer, status: 'all', limit: 20 })
-  return data.find((s) => isProfessional(s.metadata) && OPEN_STATES.includes(s.status))
+  return data.filter((s) => isProfessional(s.metadata) && OPEN_STATES.includes(s.status))
+}
+
+/** Stops every membership this account could still be charged for. Used when an account is suspended. */
+export async function stopRenewals(stripe: Stripe, db: SupabaseClient, userId: string, livemode: boolean) {
+  const customer = await findCustomer(db, userId, livemode)
+  const open = customer ? await openSubscriptions(stripe, customer) : []
+  for (const sub of open) await stopRenewal(stripe, db, sub)
+  return open.length
 }
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString() : null)
@@ -97,6 +107,51 @@ export async function saveSubscription(db: SupabaseClient, sub: Stripe.Subscript
   )
 }
 
+/** Nothing has been paid for ahead in these states, and Stripe may still be trying the card. */
+const UNPAID = ['past_due', 'unpaid', 'incomplete', 'paused']
+
+/**
+ * Makes sure this membership never charges the card again. Time already paid for is kept.
+ * If a payment is overdue the membership ends now, because Stripe would otherwise keep trying to collect it.
+ */
+export async function stopRenewal(stripe: Stripe, db: SupabaseClient, sub: Stripe.Subscription) {
+  if (UNPAID.includes(sub.status)) return endNow(stripe, db, sub)
+  const updated = sub.cancel_at_period_end ? sub : await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true })
+  await saveSubscription(db, updated)
+  return updated
+}
+
+/** Ends the membership and its benefits today, and drops any bill that has not been paid. */
+async function endNow(stripe: Stripe, db: SupabaseClient, sub: Stripe.Subscription) {
+  const ended = sub.status === 'canceled' ? sub : await stripe.subscriptions.cancel(sub.id, { prorate: false, invoice_now: false })
+  await saveSubscription(db, ended)
+  const unpaid = await stripe.invoices.list({ subscription: sub.id, status: 'open', limit: 10 })
+  for (const invoice of unpaid.data) await stripe.invoices.voidInvoice(invoice.id!)
+  return ended
+}
+
+/**
+ * Follows up a refund or bank dispute on a membership payment.
+ * Paid back in full, or lost to the bank: the membership ends, so it cannot renew and charge the card again.
+ * Still with the bank: it stops renewing, because charging again would invite another dispute and another dispute fee.
+ */
+export async function settleMembership(
+  stripe: Stripe, db: SupabaseClient, intentId: string, money: { returned: boolean; lost: boolean; withBank: boolean },
+) {
+  if (!money.returned && !money.lost && !money.withBank) return
+  const payment = await run(
+    db.from('membership_payments').select('stripe_subscription_id, stripe_invoice_id, period_end').eq('stripe_payment_intent_id', intentId).maybeSingle(),
+  )
+  if (!payment?.stripe_subscription_id) return
+  const sub = await stripe.subscriptions.retrieve(payment.stripe_subscription_id)
+  if (sub.status === 'canceled') return saveSubscription(db, sub)
+  const latest = typeof sub.latest_invoice === 'string' ? sub.latest_invoice : sub.latest_invoice?.id
+  // Giving back an old month must not end a month that has been paid for since.
+  const current = latest === payment.stripe_invoice_id || new Date(payment.period_end) > new Date()
+  if ((money.returned || money.lost) && current) await endNow(stripe, db, sub)
+  else if (money.lost || money.withBank) await stopRenewal(stripe, db, sub)
+}
+
 export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: Stripe.Invoice, paid: boolean) {
   const ref = invoice.parent?.subscription_details?.subscription
   if (!ref || !invoice.id) return
@@ -112,11 +167,11 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
   if (!paid && intentId) {
     failure = (await stripe.paymentIntents.retrieve(intentId)).last_payment_error?.message ?? 'The payment did not go through.'
   }
-  let fee = 0
+  let charge: Stripe.Charge | null = null
   if (paid && intentId) {
-    const { latest_charge: charge } = await stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge.balance_transaction'] })
-    fee = ((charge as Stripe.Charge | null)?.balance_transaction as Stripe.BalanceTransaction | null)?.fee ?? 0
+    charge = (await stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge.balance_transaction'] })).latest_charge as Stripe.Charge | null
   }
+  const fee = (charge?.balance_transaction as Stripe.BalanceTransaction | null)?.fee ?? 0
   const periods = invoice.lines.data.map((line) => line.period)
   await run(
     db.rpc('svc_membership_invoice', {
@@ -133,6 +188,8 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
     }),
   )
   if (fee) await run(db.from('membership_payments').update({ stripe_fee_cents: fee }).eq('stripe_invoice_id', invoice.id))
+  // This message can arrive after the money was already given back. Then it must not switch the benefits on.
+  if (intentId && (charge?.amount_refunded || charge?.disputed)) await catchUp(stripe, db, intentId)
 }
 
 /**

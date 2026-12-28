@@ -1,9 +1,12 @@
 import Stripe from 'stripe'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { run } from './server.mts'
+import { settleMembership } from './membership.mts'
 
 /** A problem that sending the event again cannot fix. It is kept in stripe_events for an administrator to look at. */
-export class NotRecorded extends Error {}
+export class NotRecorded extends Error {
+  name = 'NotRecorded'
+}
 
 export const refId = (ref: string | { id: string } | null | undefined) => (typeof ref === 'string' ? ref : ref?.id)
 
@@ -81,7 +84,41 @@ export async function catchUp(stripe: Stripe, db: SupabaseClient, intentId: stri
     await run(db.rpc('svc_record_dispute', { p_intent: intentId, p_open: isAgainstWorker(dispute), p_status: dispute.status, p_fee: fee }))
   }
   const payment = await run(db.from('payments').select(PAYMENT_FIELDS).eq('stripe_payment_intent_id', intentId).maybeSingle()) as Payment | null
-  if (payment) await settleWorker(stripe, db, payment, restore || dispute?.status === 'won')
+  const charge = intent.latest_charge as Stripe.Charge | null
+  if (payment) {
+    // Stripe can attach the worker's transfer a moment after the payment. Without it their share could not be taken back.
+    const transfer = refId(charge?.transfer)
+    if (transfer && !payment.stripe_transfer_id) {
+      await run(db.from('payments').update({ stripe_transfer_id: transfer }).eq('id', payment.id))
+      payment.stripe_transfer_id = transfer
+    }
+    return settleWorker(stripe, db, payment, restore || dispute?.status === 'won')
+  }
+  await settleMembership(stripe, db, intentId, {
+    returned: Boolean(charge && refunded >= charge.amount), lost: dispute?.status === 'lost', withBank: MONEY_TAKEN.includes(dispute?.status ?? ''),
+  })
+}
+
+/**
+ * The customer's bank refused a refund, so the money came back to TaskMate and the customer has not been paid.
+ * Records it where administrators look, because Stripe never tries again by itself.
+ */
+export async function noteFailedRefund(stripe: Stripe, db: SupabaseClient, refund: Stripe.Refund) {
+  const intentId = refId(refund.payment_intent)
+  if (!intentId) return
+  const text = `The customer’s bank refused a refund of $${(refund.amount / 100).toFixed(2)}, so they have not been paid back`
+  const known = await run(db.from('payments').update({ failure_reason: `${text}. Pay them another way, such as a bank transfer.` }).eq('stripe_payment_intent_id', intentId).select('id'))
+  if (known.length) return
+  const membership = await run(db.from('membership_payments').update({ failure_reason: `The bank refused a refund of $${(refund.amount / 100).toFixed(2)}, so it has not been paid back.` })
+    .eq('stripe_payment_intent_id', intentId).select('id'))
+  if (membership.length) return
+  // A payment that was sent straight back was never recorded against the job, so say exactly which one it was.
+  const { metadata } = await stripe.paymentIntents.retrieve(intentId)
+  if (metadata.taskmate !== 'job') return
+  const note = `${text}. Refund ${intentId} in Stripe.`
+  const payment = await run(db.from('payments').select('status').eq('id', metadata.payment_id).maybeSingle())
+  // On a paid job, "attention" only says whether the worker's share is right, and is cleared once it is.
+  await run(db.from('payments').update(payment?.status === 'paid' ? { failure_reason: note } : { attention: note }).eq('id', metadata.payment_id))
 }
 
 /**

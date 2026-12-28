@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Config } from '@netlify/functions'
 import type Stripe from 'stripe'
 import { database, endpoint, HttpError, requireSameMode, requireUser, run, stripeClient } from '../lib/server.mts'
@@ -43,6 +44,9 @@ export default endpoint(async (req) => {
 
   const origin = new URL(req.url).origin
   const metadata = { taskmate: 'job', payment_id: payment.id as string, booking_id: booking.id }
+  // Pressing pay twice sends the same key, so it can only make one checkout. If a detail below changes, the key does too.
+  // Otherwise Stripe would refuse the new checkout, and the customer could not pay for a day.
+  const details = createHash('sha256').update([origin, user.email, account.id, payment.amount_cents, payment.booking_fee_cents].join('|')).digest('hex').slice(0, 12)
   const session = await stripe.checkout.sessions.create(
     {
       mode: 'payment',
@@ -67,9 +71,9 @@ export default endpoint(async (req) => {
       success_url: `${origin}/?payment=success&booking=${booking.id}#bookings/customer`,
       cancel_url: `${origin}/?payment=cancelled#bookings/customer`,
     },
-    { idempotencyKey: `taskmate-job-${payment.id}-${payment.stripe_checkout_session_id ?? 'first'}` },
+    { idempotencyKey: `taskmate-job-${payment.id}-${payment.stripe_checkout_session_id ?? 'first'}-${details}` },
   )
-  await run(db.from('payments').update({ stripe_checkout_session_id: session.id, livemode }).eq('id', payment.id).eq('status', 'pending'))
+  await run(db.from('payments').update({ stripe_checkout_session_id: session.id, livemode, updated_at: new Date().toISOString() }).eq('id', payment.id).eq('status', 'pending'))
   return { url: session.url }
 })
 
