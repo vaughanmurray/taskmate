@@ -7,9 +7,9 @@
 --   No account, booking, review, payment, membership or Stripe record is changed.
 -- If you do not run it: rates are still right, except that a job confirmed between the end of a grace period and the next daily
 --   review (2 am Brisbane) keeps the old tier's rate. The website works with or without it.
--- When to run it: any time after approval. How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
--- How to undo it: run both functions again from 20261224140028_launch_tables.sql (review_worker) and 20261224140237_launch_functions.sql
---   (confirm_booking_done) as "create or replace". The extra column can stay.
+-- Before running it: make a backup. See docs/database.md.
+-- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed. It does not need files 1 to 3.
+-- How to undo it: run undo/4_gold_membership_protection_undo.sql.
 
 begin;
 set local lock_timeout = '5s';
