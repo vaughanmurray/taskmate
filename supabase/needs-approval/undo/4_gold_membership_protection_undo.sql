@@ -1,6 +1,7 @@
--- Undoes 4_gold_membership_protection.sql. Puts back the two functions exactly as they were on 28 December 2026.
+-- Undoes 4_gold_membership_protection.sql. Puts back the three functions exactly as they were on 28 December 2026.
 -- No account, payment or tier is changed. Only the notes about which tier changes were protected by a membership are removed.
 begin;
+set local lock_timeout = '5s';
 
 create or replace function private.review_worker(p_worker uuid, p_skip_grace boolean default false) returns void
 language plpgsql security definer set search_path = '' as $$
@@ -54,6 +55,29 @@ begin
   update public.jobs set status = 'completed', updated_at = now() where id = b.job_id;
   perform private.create_payment(b.id);
   perform private.review_worker(b.worker_id);
+end $$;
+
+create or replace function public.admin_resolve_dispute(p_dispute uuid, p_resolution text, p_note text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare a uuid := private.require_admin(); d public.disputes; b public.bookings;
+begin
+  if p_resolution not in ('completed','worker_fault','excluded') then raise exception 'Choose how the dispute ends.'; end if;
+  update public.disputes set status = 'resolved', resolution = p_resolution, resolution_note = p_note, resolved_by = a, resolved_at = now()
+    where id = p_dispute and status = 'open' returning * into d;
+  if not found then raise exception 'This dispute is already resolved.'; end if;
+  if p_resolution = 'completed' then
+    update public.bookings set stage = 'completed', completed_at = coalesce(completed_at, now()), outcome = 'completed', outcome_at = now()
+      where id = d.booking_id returning * into b;
+    update public.jobs set status = 'completed', updated_at = now() where id = b.job_id;
+    perform private.create_payment(b.id);
+  else
+    update public.bookings set stage = 'cancelled', cancelled_at = now(), cancelled_by = 'admin', cancel_reason = 'Dispute resolved',
+      outcome = p_resolution, outcome_at = now() where id = d.booking_id returning * into b;
+    update public.jobs set status = 'cancelled', cancelled_at = now(), updated_at = now() where id = b.job_id;
+    update public.payments set status = 'cancelled', updated_at = now() where booking_id = b.id and status = 'pending';
+  end if;
+  perform private.review_worker(b.worker_id);
+  perform private.log_admin('resolve_dispute', p_dispute::text, jsonb_build_object('resolution', p_resolution, 'note', p_note));
 end $$;
 
 alter table public.tier_history drop column protected;
