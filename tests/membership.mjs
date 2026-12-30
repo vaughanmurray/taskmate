@@ -102,7 +102,7 @@ await main({
     await advance((await stripe.subscriptions.retrieve(sub.id)).items.data[0].current_period_end + 7200)
     await deliver(sub.id, ['invoice.payment_failed', 'customer.subscription.updated'], 3)
     // The database cannot move forward with Stripe's clock, so the paid date is moved back instead.
-    await q("update professional_subscriptions set paid_until = now() - interval '1 hour'")
+    await q("update professional_subscriptions set paid_until = now() - interval '4 days'")
     const s = await plus(u)
     eq('a failed renewal: overdue, no longer fee-free, and the reason is shown', [s.subscription.status, s.active, Boolean(s.payments.find((p) => p.status === 'failed')?.failure_reason)], ['past_due', false, true])
     const person = await worker()

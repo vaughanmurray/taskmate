@@ -5,7 +5,7 @@ import { closeBrowser, payCheckout } from './checkout.mjs'
 const state = (id) => one(`select status, refund_status, refunded_cents rc, booking_fee_refunded_cents fr, worker_sent_cents sent, charge_disputed cd, dispute_status ds, attention,
   failure_reason why, platform_net_cents net, stripe_fee_cents sf, dispute_fee_cents df from payments where id = $1`, [id])
 const refund = (boss, body) => call('admin-payments', boss, body, 'refund-job')
-const stage = async (b) => (await one('select stage from bookings where id = $1', [b.id])).stage
+const stage = async (b) => (await one("select case when awaiting_payment then 'awaiting_payment' else stage end as stage from bookings where id = $1", [b.id])).stage
 const sentTo = async (paymentId) => (await stripe.transfers.list({ transfer_group: 'taskmate_' + paymentId })).data
 /** Test cards that are disputed are disputed at once. This pays the worker first, as if the dispute came weeks later. */
 async function disputedLater(...job) {
@@ -165,7 +165,7 @@ await main({
     await hook(paid.message)
     eq('a payment that arrives anyway is returned in full', [(await atStripe(paid.intent)).map((x) => x.amount), await stage(b)], [[11596], 'cancelled'])
     await rpc(person, 'submit_quote', { p_job: b.job, p_amount_cents: 9000, p_message: 'I can do it for less' })
-    const again = await rpc(customer, 'book_quote', { p_quote: b.quote, p_total_cents: 9000 + 1196 })
+    const again = await rpc(customer, 'choose_quote', { p_quote: b.quote, p_total_cents: 9000 + 1196 })
     const second = await call('pay-job', customer, { bookingId: again })
     await q("update bookings set created_at = now() - interval '25 hours' where id = $1", [again])
     await ignoreOthers(paid.intent)
@@ -173,7 +173,7 @@ await main({
     eq('after a day the hourly check lets the job go', [(await one('select stage from bookings where id = $1', [again])).stage, (await one('select status from jobs where id = $1', [b.job])).status,
       (await stripe.checkout.sessions.retrieve(second.url.match(/cs_test_\w+/)[0])).status], ['cancelled', 'open', 'expired'])
     const both = await openJob(customer, 5000), offer = await rpc(person, 'submit_quote', { p_job: both, p_amount_cents: 5000, p_message: 'I can do this one' })
-    const tries = await Promise.allSettled([1, 2, 3].map(() => rpc(customer, 'book_quote', { p_quote: offer, p_total_cents: 5000 + 1196 })))
+    const tries = await Promise.allSettled([1, 2, 3].map(() => rpc(customer, 'choose_quote', { p_quote: offer, p_total_cents: 5000 + 1196 })))
     eq('accepting three times at once makes one booking', [tries.filter((t) => t.status === 'fulfilled').length, (await one('select count(*)::int n from bookings where job_id = $1', [both])).n], [1, 1])
   },
 
@@ -233,6 +233,41 @@ await main({
     eq('the warning clears once the customer is paid another way', [(await call('admin-payments', boss, { paymentId: id, note: 'Bank transfer' }, 'refund-settled')).ok, (await state(id)).why], [true, null])
   },
 
+  /** The same refusal with Stripe's side acted out, because Stripe's own test card does not refuse refunds every day. */
+  async refundRefusedActedOut() {
+    const customer = await user('Casey Customer'), person = await worker(), boss = await admin()
+    const job = await paidJob(customer, person, 10000), id = job.payment
+    const refunds = Object.getPrototypeOf(stripe.refunds), intents = Object.getPrototypeOf(stripe.paymentIntents)
+    const real = { create: refunds.create, list: refunds.list, retrieve: refunds.retrieve, intent: intents.retrieve }
+    let sent = null
+    refunds.create = async (body) => {
+      if (sent) throw new stripe.constructor.errors.StripeInvalidRequestError({ message: 'A previous attempt to refund this charge has failed.' })
+      return sent = { id: 're_acted', object: 'refund', status: 'succeeded', payment_intent: job.intent, amount: body.amount, metadata: body.metadata }
+    }
+    refunds.list = async () => ({ data: sent ? [sent] : [] })
+    refunds.retrieve = async () => sent
+    intents.retrieve = async function (...args) {
+      const intent = await real.intent.apply(this, args)
+      if (intent.latest_charge?.id) intent.latest_charge.amount_refunded = sent?.status === 'succeeded' ? sent.amount : 0
+      return intent
+    }
+    try {
+      const first = await refund(boss, { paymentId: id })
+      let s = await state(id)
+      eq('the refund is recorded and the worker’s share taken back', [first.confirmed, s.rc, s.sent], [true, 10000, 0])
+      sent = { ...sent, status: 'failed', failure_reason: 'expired_or_canceled_card' }
+      const failed = { id: 'evt_acted_' + id, object: 'event', type: 'refund.failed', livemode: false, data: { object: sent } }
+      eq('the message that it failed is accepted, and only counts once', [await hook(failed), await hook(failed)].map((a) => a.slice(0, 3)), ['200', '200'])
+      s = await state(id)
+      eq('the record and the worker’s share are put back', [s.rc, s.refund_status, s.sent, s.status], [0, 'none', 8200, 'paid'])
+      check('the admin is told what to do', /refused a refund of \$100\.00.*Pay them another way/.test(s.why ?? ''), s.why)
+      const again = await refund(boss, { paymentId: id, alreadyRefundedCents: 0 })
+      check('trying again says plainly that nothing was sent', again.http === 409 && /Nothing was sent.*Pay the customer another way/.test(again.error), again)
+      eq('and nothing is recorded as refunded', (await state(id)).rc, 0)
+      eq('the warning clears once the customer is paid another way', [(await call('admin-payments', boss, { paymentId: id, note: 'Bank transfer' }, 'refund-settled')).ok, (await state(id)).why], [true, null])
+    } finally { Object.assign(refunds, { create: real.create, list: real.list, retrieve: real.retrieve }); intents.retrieve = real.intent }
+  },
+
   /** Refunds that never reached Stripe, or whose answer was lost, must be safe to press again. */
   async refundRetry() {
     const customer = await user('Casey Customer'), person = await worker(), boss = await admin()
@@ -263,7 +298,7 @@ await main({
   async earlierPayments() {
     const customer = await user('Casey Customer'), person = await worker(), boss = await admin()
     const b = await booking(customer, person, 10000, 'unpaid')
-    await q("update bookings set stage = 'completed', completed_at = now() where id = $1", [b.id])
+    await q("update bookings set stage = 'completed', awaiting_payment = false, completed_at = now() where id = $1", [b.id])
     const { intent, message } = await cardPayment(b, 'pm_card_visa', { sendTo: person, capture: 'automatic_async' }) // Stripe attaches the transfer a moment later.
     await hook(message)
     await sleep(4000)
@@ -397,7 +432,7 @@ await main({
     eq('not ready until Stripe has finished', [s.started, s.ready], [true, false])
     const customer = await user('Casey Customer'), job = await openJob(customer, 5000)
     const quote = await rpc(fresh, 'submit_quote', { p_job: job, p_amount_cents: 5000, p_message: 'I can do this on Friday' })
-    await refused('a worker who cannot be paid cannot be booked', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 5000 + feeFor(5000) }), /not finished setting up/)
+    await refused('a worker who cannot be paid cannot be booked', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 5000 + feeFor(5000) }), /not finished setting up/)
     const status = await call('admin-payments', boss, {}, 'status')
     eq('the admin Stripe page loads', [status.http, status.livemode, status.connectEnabled], [200, false, true])
     for (const kind of ['payments', 'payouts', 'workers', 'bookings', 'disputes', 'memberships', 'membership_payments', 'accounts', 'jobs', 'waiting_payouts', 'transfers', 'log']) await rpc(boss, 'admin_list', { p_kind: kind, p_search: '' })

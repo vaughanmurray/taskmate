@@ -141,7 +141,7 @@ export async function booking(customer, person, cents, upto = 'completed', card 
   const job = await openJob(customer, cents)
   const quote = await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: cents, p_message: 'I can do this on Friday' })
   const fee = (await rpc(customer, 'job_quotes', { p_job: job })).find((x) => x.id === quote).booking_fee_cents
-  const id = await rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: cents + fee }), b = { id, job, quote, fee }
+  const id = await rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: cents + fee }), b = { id, job, quote, fee }
   const until = STEPS.indexOf(upto)
   if (until >= 1 && card) {
     Object.assign(b, await cardPayment(b, card))

@@ -4,6 +4,7 @@ import { catchUp, closeCheckout, recordJobPayment, settleBooking, syncPayouts } 
 import { refreshAccount } from '../lib/connect.mts'
 import { catchUpEvents } from '../lib/events.mts'
 import { catchUpInvoices, stopRenewals } from '../lib/membership.mts'
+import { startPayFirst } from '../lib/readiness.mts'
 
 const HOUR = 3_600_000
 /** Netlify stops scheduled work after 30 seconds. No new step starts after this, so the last one can finish. */
@@ -40,6 +41,8 @@ export default async (_req: Request, context: Context) => {
     return next
   }
 
+  await attempt('opening live payments', () => startPayFirst(stripe, db, livemode))
+
   // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
   const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, hasTime))
 
@@ -50,7 +53,7 @@ export default async (_req: Request, context: Context) => {
   await each(stuck, (row) => row.id, (row) => catchUp(stripe, db, row.stripe_payment_intent_id, true))
 
   // 3. Refunds that are owed, and workers whose job is confirmed done. Usually this already happened when the button was pressed.
-  const due = await run(db.rpc('svc_money_due', { p_livemode: livemode })) as { id: string }[]
+  const due = (await attempt('money due', () => run(db.rpc('svc_money_due', { p_livemode: livemode }))) ?? []) as { id: string }[]
   await each(due, (row) => row.id, (row) => settleBooking(stripe, db, row.id))
 
   // 4. Checkouts still open. Stripe closes them after a day, so older ones can never be paid.
@@ -61,7 +64,7 @@ export default async (_req: Request, context: Context) => {
   await each(waiting, (row) => row.id, async (row) => recordJobPayment(stripe, db, await stripe.checkout.sessions.retrieve(row.stripe_checkout_session_id)))
 
   // 5. Quotes that were chosen a day ago and never paid for. The job opens again so the worker is not left waiting.
-  const unpaid = await run(db.rpc('svc_unpaid_bookings', { p_livemode: livemode })) as { booking: string; session: string | null }[]
+  const unpaid = (await attempt('unpaid bookings', () => run(db.rpc('svc_unpaid_bookings', { p_livemode: livemode }))) ?? []) as { booking: string; session: string | null }[]
   await each(unpaid, (row) => row.booking, async (row) => {
     if (row.session && (await closeCheckout(stripe, db, row.session)) === 'complete') return
     await run(db.rpc('svc_cancel_unpaid', { p_booking: row.booking }))

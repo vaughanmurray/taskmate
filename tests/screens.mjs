@@ -300,7 +300,7 @@ await main({
     await view.page.fill('#feenote', 'Testing the form')
     await view.page.locator('[data-form="fees"] [type=submit]').click()
     check('booking fees can be changed', await view.waitText(/Booking fees saved/), (await view.text()).slice(0, 300))
-    eq('only that one changed', (await q('select fee_cents f from booking_fee_brackets order by min_cents')).map((x) => x.f), [850, 1196, 1596, 2396, 3196, 3996, 4796])
+    eq('only that one changed', (await one('select booking_fees f from platform_settings')).f.map((x) => x.fee_cents), [850, 1196, 1596, 2396, 3196, 3996, 4796])
 
   },
 

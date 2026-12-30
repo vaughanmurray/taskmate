@@ -78,10 +78,10 @@ await main({
     const { data } = await customer.db.from('jobs').insert({ title: 'Clean the gutters', description: 'Single storey house gutters', category: 'Cleaning', suburb: 'Ipswich', state: 'QLD', budget_cents: 9000 }).select('id').single()
     await refused('a quote under $20', () => rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 1999, p_message: 'cheap one here' }), /between \$20/)
     const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'I can do this one' })
-    await refused('booking a worker who cannot be paid', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 9000 + 1196 }), /not finished setting up/)
+    await refused('booking a worker who cannot be paid', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 9000 + 1196 }), /not finished setting up/)
     await booking(customer, person, 2000, 'unpaid') // Also gives the worker a payout account.
-    await refused('booking at an out-of-date total', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 9000 }), /changed/)
-    await refused('someone else accepting the quote', () => rpc(other, 'book_quote', { p_quote: quote, p_total_cents: 10196 }), /not found/i)
+    await refused('booking at an out-of-date total', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 9000 }), /changed/)
+    await refused('someone else accepting the quote', () => rpc(other, 'choose_quote', { p_quote: quote, p_total_cents: 10196 }), /not found/i)
     await refused('quoting on your own job', () => rpc(customer, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'mine to do' }), /own job/)
     const early = await booking(customer, person, 8000, 'confirmed')
     await rpc(customer, 'cancel_booking', { p_booking: early.id, p_reason_code: 'plans_changed' })
@@ -116,10 +116,12 @@ await main({
     eq('ended: the fee is back', (await fee())[0], 3196)
     await join('active', '-1 hour')
     eq('renewal being collected today: still no fee', (await fee())[0], 0)
-    await join('active', '-3 days')
+    await join('active', '-4 days')
     eq('renewal never arrived: the fee is back', (await fee())[0], 3196)
     await join('past_due', '-1 hour')
-    eq('renewal failed: the fee is back', (await fee())[0], 3196)
+    eq('renewal failed today: still no fee while Stripe tries the card again', (await fee())[0], 0)
+    await join('past_due', '-4 days')
+    eq('renewal failed days ago: the fee is back', (await fee())[0], 3196)
     await join('canceled', '200 days')
     eq('ended in Stripe, whatever date it has', (await fee())[0], 3196)
     eq('a booking made while it was active is never charged the fee later', [(await payment(kept)).booking_fee_cents, (await one('select booking_fee_cents f from bookings where id = $1', [kept.id])).f], [0, 0])
@@ -177,7 +179,30 @@ await main({
     eq('an administrator can confirm for a customer who stopped answering', (await one('select stage from bookings where id = $1', [slow.id])).stage, 'completed')
   },
 
-  /** Nothing real can be charged or sent until a person approves it. */
+  /** The website from before pay-first keeps working on this database until the new one takes over. */
+  async olderWebsite() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker')
+    const quoteFor = async (cents) => rpc(person, 'submit_quote', { p_job: await openJob(customer, cents), p_amount_cents: cents, p_message: 'I can do this one' })
+    const id = await rpc(customer, 'book_quote', { p_quote: await quoteFor(20000), p_total_cents: 23196 }), b = { id }
+    const seen = async () => (await rpc(person, 'my_bookings')).find((x) => x.id === id)
+    eq('it books without payment, as before', [(await seen()).stage, await payment(b) ?? null], ['pending', null])
+    await rpc(person, 'respond_to_booking', { p_booking: id, p_accept: true })
+    await rpc(person, 'start_booking', { p_booking: id }); await rpc(person, 'mark_booking_done', { p_booking: id })
+    await rpc(customer, 'confirm_booking_done', { p_booking: id })
+    const p = await payment(b)
+    eq('the payment is made when the job is confirmed', [p.status, p.amount_cents, p.booking_fee_cents, p.commission_cents], ['pending', 20000, 3196, 3600])
+    eq('paid the older way', await server('svc_record_job_payment', { p_payment: p.id, p_intent: 'pi_old', p_charge: 'ch_old', p_amount: 23196, p_fee: 100, p_transfer: 'tr_old', p_receipt: null, p_livemode: false }), 'paid')
+    check('it counts as already sent, so the new website never sends it twice', (await payment(b)).released_at && !(await server('svc_money_due', { p_livemode: false })).length)
+    const next = await quoteFor(5000)
+    eq('the new website takes over', [await server('svc_start_pay_first', { p_checks: {} }), await server('svc_start_pay_first', { p_checks: {} })], [false, false])
+    const boss = await admin()
+    eq('once there is an administrator, and only once', [await server('svc_start_pay_first', { p_checks: { chargesEnabled: true } }), await server('svc_start_pay_first', { p_checks: {} })], [true, false])
+    await refused('a page left open cannot book without paying any more', () => rpc(customer, 'book_quote', { p_quote: next, p_total_cents: 6196 }), /Refresh the page/)
+    check('and it is in the activity log', (await one("select details d from admin_audit_log where action = 'approve_live_payments'")).d.checks.chargesEnabled)
+    await refused('a member cannot do this', () => rpc(boss, 'svc_start_pay_first', { p_checks: {} }), /permission denied/)
+  },
+
+  /** Nothing real can be charged or sent while live payments are closed. */
   async liveLock() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
     const done = await booking(customer, person, 20000), job = await openJob(customer, 5000)
@@ -186,7 +211,7 @@ await main({
     // The records are in live mode, as they are for real customers today, and nobody has approved anything.
     await q("update platform_settings set stripe_livemode = true; update stripe_accounts set livemode = true; update payments set livemode = true")
     eq('visitors are told payments are not open', (await rpc(visitor, 'pricing')).payments_open, false)
-    await refused('a quote cannot be booked', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 5000 + 1196 }), /not open yet/)
+    await refused('a quote cannot be booked', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 5000 + 1196 }), /not open yet/)
     eq('and the job stays open for later', (await one('select status from jobs where id = $1', [job])).status, 'open')
     eq('a worker’s share cannot be released', [await server('svc_release_payment', { p_payment: (await payment(done)).id }), (await payment(done)).released_at], ['Live payments have not been approved', null])
     const key = env.STRIPE_SECRET_KEY
@@ -220,7 +245,7 @@ await main({
     await q("insert into membership_payments (user_id, amount_cents, stripe_invoice_id) values ($1, 17900, 'in_local')", [person.id])
     await q("insert into worker_payouts (id, worker_id, stripe_account_id, amount_cents, status, livemode, created_at) values ('po_local', $1, 'acct_local', 100, 'paid', false, now())", [person.id])
     for (const table of ['jobs', 'quotes', 'bookings', 'payments', 'profiles', 'professional_subscriptions', 'membership_payments', 'stripe_accounts', 'worker_payouts', 'worker_transfers', 'worker_tiers', 'tier_history', 'disputes', 'messages', 'reviews',
-      'worker_credentials', 'admin_users', 'admin_audit_log', 'platform_settings', 'stripe_customers', 'stripe_events', 'moderation_actions', 'message_flags', 'booking_fee_brackets']) {
+      'worker_credentials', 'admin_users', 'admin_audit_log', 'platform_settings', 'stripe_customers', 'stripe_events', 'moderation_actions', 'message_flags']) {
       const mine = (rows, who) => (rows ?? []).filter((row) => !Object.values(row).includes(who?.id)).length
       const select = table === 'bookings' && NEXT ? 'id, customer_id, worker_id' : '*'
       const [stranger, outside] = [await other.db.from(table).select(select), await visitor.db.from(table).select(select)]
@@ -232,9 +257,9 @@ await main({
       eq('neither side can read why the other cancelled', [(await person.db.from('bookings').select('cancel_reason')).error?.code, (await customer.db.from('bookings').select('cancel_reason')).error?.code], ['42501', '42501'])
     }
     for (const [table, change] of [['payments', { status: 'paid' }], ['bookings', { agreed_amount_cents: 1 }], ['professional_subscriptions', { paid_until: '2099-01-01' }], ['stripe_accounts', { stripe_account_id: 'acct_x' }], ['worker_tiers', { tier_rank: 4 }],
-      ['platform_settings', { booking_fee_bps: 0 }], ['platform_settings', { live_approved_at: '2026-01-01' }], ['booking_fee_brackets', { fee_cents: 0 }], ['achievement_tiers', { commission_bps: 0 }], ['admin_users', { user_id: other.id }], ['membership_payments', { status: 'paid' }], ['worker_credentials', { status: 'seen' }], ['profiles', { suspended_at: null }]]) {
-      const key = { payments: 'worker_id', bookings: 'worker_id', professional_subscriptions: 'user_id', membership_payments: 'user_id', admin_users: 'user_id', platform_settings: 'id', booking_fee_brackets: 'min_cents', achievement_tiers: 'rank', profiles: 'id' }[table] ?? 'worker_id'
-      const answer = await person.db.from(table).update(change).eq(key, { platform_settings: true, achievement_tiers: 1, booking_fee_brackets: 0 }[table] ?? person.id)
+      ['platform_settings', { booking_fee_bps: 0 }], ['platform_settings', { live_approved_at: '2026-01-01' }], ['platform_settings', { booking_fees: [] }], ['achievement_tiers', { commission_bps: 0 }], ['admin_users', { user_id: other.id }], ['membership_payments', { status: 'paid' }], ['worker_credentials', { status: 'seen' }], ['profiles', { suspended_at: null }]]) {
+      const key = { payments: 'worker_id', bookings: 'worker_id', professional_subscriptions: 'user_id', membership_payments: 'user_id', admin_users: 'user_id', platform_settings: 'id', achievement_tiers: 'rank', profiles: 'id' }[table] ?? 'worker_id'
+      const answer = await person.db.from(table).update(change).eq(key, { platform_settings: true, achievement_tiers: 1 }[table] ?? person.id)
       check(`a member cannot change ${table}`, answer.error?.code === '42501', answer)
     }
     eq('a member cannot make themselves an administrator', (await person.db.from('admin_users').insert({ user_id: person.id })).error?.code, '42501')

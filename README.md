@@ -53,8 +53,8 @@ One email address and password covers hiring and working. The switch at the top 
 - **Dropping a tier:** a worker who falls below their tier has a 30-day grace period. When it ends they move to the tier their results match, unless they have recovered.
 - **TaskMate Professional – Gold:** $179 a month or $1,790 a year. The lowest rate that applies is used. Rates are never added.
 - **Gold protection:** a paid member can earn Platinum (11.9%). If they lose it, they pay 14%, never 18%, while the membership is paid. `worker_tiers.tier_rank` always holds the free tier, so nothing is left over when a membership ends.
-- **Booking fee:** customers pay the job price plus one fee, set by the job price: under $50 $7.96, from $50 $11.96, from $100 $15.96, from $150 $23.96, from $200 $31.96, from $250 $39.96, from $300 $47.96. The numbers are in `booking_fee_brackets` and can be changed in Admin > Settings. Change `terms.html` to match. The fee is fixed on each booking. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays.
-- **TaskMate Customer Plus:** $80 a year. No booking fee on bookings paid while it is active. The database checks it when the quote is accepted and again when the checkout opens. It has nothing to do with worker commission, and worker Gold has nothing to do with booking fees. Both use `professional_subscriptions` and `membership_payments`, marked by `product`.
+- **Booking fee:** customers pay the job price plus one fee, set by the job price: under $50 $7.96, from $50 $11.96, from $100 $15.96, from $150 $23.96, from $200 $31.96, from $250 $39.96, from $300 $47.96. The numbers are in `platform_settings.booking_fees` and can be changed in Admin > Settings. Change `terms.html` to match. The fee is fixed on each booking. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays.
+- **TaskMate Customer Plus:** $80 a year. No booking fee on bookings paid while it is active. The database checks it when the quote is accepted and again when the checkout opens. It has nothing to do with worker commission, and worker Gold has nothing to do with booking fees. Both use `professional_subscriptions`, marked by `product`, and `membership_payments`.
 - **Lowest job price:** $20 (`min_job_cents`). Below about $12 a job can cost more in Stripe fees than TaskMate earns.
 - **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission, and as already included in the booking fee.
 
@@ -62,7 +62,7 @@ One email address and password covers hiring and working. The switch at the top 
 
 This is Stripe's "separate charges and transfers". TaskMate is the seller of record on the card payment, so it carries the risk of refunds and card disputes.
 
-1. The customer accepts a quote and pays TaskMate the job price and booking fee on Stripe's page. The booking is `awaiting_payment` until then, and is released after a day if it is not paid. The worker is asked to accept only after payment.
+1. The customer accepts a quote and pays TaskMate the job price and booking fee on Stripe's page. `bookings.awaiting_payment` is true until then, and is released after a day if it is not paid. The worker is asked to accept only after payment.
 2. The money stays in TaskMate's Stripe balance. `svc_release_payment` lets the worker's share go only when `private.payout_block` finds nothing in the way: job confirmed, no open problem, refund, card dispute, fraud flag or administrator hold, amounts that add up, a finished payout account, and live payments approved. The server then makes one transfer tied to that payment.
 3. The webhook, the return page and `check-payments` (hourly) can each record the payment. Recording it twice does nothing.
    The hourly check also asks Stripe for its recent messages and handles any that never arrived, including refunds and chargebacks.
@@ -77,14 +77,15 @@ This is Stripe's "separate charges and transfers". TaskMate is the seller of rec
 
 ## Turning on live payments
 
-Live payments are off. Four locks have to be opened, in this order, and the last one only by an administrator in person:
+The owner approved live payments on 29 and 30 December 2026. They open by themselves, once, when all of this is true:
 
-1. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
-2. The site has been deployed since then, and the payment mode in Admin > Settings is live.
+1. `supabase/needs-approval/6_pay_first.sql` has been run, and the website that goes with it is published.
+2. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
 3. Stripe has approved the account, Connect is on, the webhook is complete, and payouts from Stripe to TaskMate's own bank are **manual**. With automatic payouts Stripe would send TaskMate the money it is holding for unfinished jobs.
-4. An administrator types APPROVE LIVE PAYMENTS in Admin > Settings. This sets `platform_settings.live_approved_at` and is written in the activity log.
 
-"Pause live payments" in the same place stops new checkouts and new payments to workers. Refunds and cancellations keep working.
+`check-payments` looks at 20 minutes past each hour (`startPayFirst` in `netlify/lib/readiness.mts`). If a check fails nothing opens, the reason is in the function log and in Admin > Settings, and it tries again an hour later. An administrator can also open them straight away there by typing APPROVE LIVE PAYMENTS. Either way it sets `platform_settings.live_approved_at` and `pay_first_at` and is written in the activity log. Until then nobody can book or be charged on the new website.
+
+"Pause live payments" in Admin > Settings stops new checkouts and new payments to workers. Refunds and cancellations keep working. Only an administrator can open them again.
 
 When moving TaskMate's own earnings to its bank, never take out more than the available balance less the amount Admin > Overview says is being held.
 

@@ -25,13 +25,13 @@ export default endpoint(async (req) => {
   const { bookingId, totalCents } = (await req.json()) as { bookingId: string; totalCents?: number }
   if (!/^[0-9a-f-]{36}$/i.test(bookingId ?? '')) throw new HttpError(400, 'Choose a job to pay for.')
   const booking = await run(
-    db.from('bookings').select('id, stage, worker_id, jobs(title)').eq('id', bookingId).eq('customer_id', user.id).maybeSingle(),
-  ) as { id: string; stage: string; worker_id: string; jobs: unknown } | null
+    db.from('bookings').select('id, stage, awaiting_payment, worker_id, jobs(title)').eq('id', bookingId).eq('customer_id', user.id).maybeSingle(),
+  ) as { id: string; stage: string; awaiting_payment: boolean; worker_id: string; jobs: unknown } | null
   if (!booking) throw new HttpError(404, 'Booking not found.')
   const find = async () => await run(db.from('payments').select('*').eq('booking_id', booking.id).maybeSingle())
   let payment = await find()
   // "completed" is for work that was finished before customers paid up front.
-  if (!payment || payment.status !== 'pending' || !['awaiting_payment', 'completed'].includes(booking.stage)) {
+  if (!payment || payment.status !== 'pending' || !(booking.awaiting_payment || booking.stage === 'completed')) {
     throw new HttpError(409, 'This job does not need a payment.')
   }
 

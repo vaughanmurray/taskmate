@@ -167,11 +167,11 @@ async function settings(view) {
  if ($('stripe')) { $('stripe').innerHTML = html; $('live').innerHTML = live; }
 }
 
-/** The last lock before real money moves. It starts off, and only an administrator can open it. */
+/** The lock on real money. It opens by itself once, after this version is published and every check passes. */
 const liveSwitch = x => x.approvedAt
  ? `<div class="notice"><strong>Live payments were approved on ${day(x.approvedAt)}.</strong></div><p>Pausing stops new checkouts and new payments to workers. Refunds and cancellations keep working.</p><button class="btn danger" data-action="askLive">Pause live payments</button>`
  : `<div class="warn"><strong>Live payments are off.</strong> No real card can be charged and no worker can be sent real money.</div>${!x.livemode ? '<p>TaskMate is using Stripe’s test key, so there is nothing to approve yet.</p>'
-  : x.missingForApproval.length ? `<p>Before they can be approved:</p><ul>${x.missingForApproval.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : '<button class="btn" data-action="askLive" data-on="1">Review and approve live payments</button>'}`;
+  : x.missingForApproval.length ? `<p>Before they can be approved:</p><ul>${x.missingForApproval.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : (x.paused ? '' : '<p>Everything is ready. They open by themselves at the next hourly check, at 20 minutes past the hour, or you can open them now.</p>') + '<button class="btn" data-action="askLive" data-on="1">Review and approve live payments</button>'}`;
 
 const REPORT = [['Customers paid for jobs', 'customers_paid_cents', 'Job prices and booking fees'], ['Job prices', 'job_cents'], ['Booking fees', 'booking_fee_cents'], ['Refunded job prices', 'job_refunded_cents'], ['Refunded booking fees', 'booking_fee_refunded_cents'],
  ['Commission earned', 'commission_cents', 'Finished jobs only'], ['GST on commission', 'gst_cents'], ['Workers earned', 'worker_earned_cents'], ['Sent to workers', 'worker_sent_cents', 'Should match the line above'], ['Held for unfinished jobs', 'held_cents'], ['With a customer’s bank', 'with_bank_cents', 'Card disputes, open or lost'],

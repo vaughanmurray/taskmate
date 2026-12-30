@@ -1,4 +1,4 @@
--- FOR APPROVAL. This file has NOT been run. It sits outside supabase/migrations so nothing runs it automatically.
+-- LIVE since 30 December 2026 (Brisbane time). Kept exactly as it was run, apart from this line. Notes below were written before that.
 --
 -- What it does:
 --   1. Records in a worker's tier history when a paid Gold membership kept them at 14% after they lost a tier.

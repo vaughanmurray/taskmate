@@ -8,7 +8,7 @@ const REGIONS = ['Brisbane','Ipswich','Logan','Redlands','Moreton Bay','Gold Coa
 const STATES = ['QLD','NSW','VIC','SA','WA','TAS','NT','ACT'];
 const MAX_PHOTOS = 6;
 // The date at the top of /terms. Change both together.
-const TERMS_VERSION = '2026-12-29';
+const TERMS_VERSION = '2026-12-30';
 
 // The booking fees and lowest job price come from the database, so this page never has its own copy of the numbers.
 let pricing = null;
@@ -409,7 +409,7 @@ const taskPanel = tasks => tasks.length ? `<div class="panel"><h2>Needs your att
 function plusStatus() {
  const s = plus?.subscription;
  if (!s) return '';
- if (['past_due','unpaid'].includes(s.status)) return '<div class="error">Your Customer Plus renewal did not go through, so new bookings have the normal booking fee. Update your card to turn it back on.</div>';
+ if (['past_due','unpaid'].includes(s.status)) return `<div class="error">Your Customer Plus renewal did not go through${plus.active ? '. Update your card to keep booking without a fee.' : ', so new bookings have the normal booking fee. Update your card to turn it back on.'}</div>`;
  if (plus.active) return `<div class="notice"><strong>Customer Plus is active.</strong> ${s.cancel_at_period_end ? `It ends on ${day(s.paid_until)} and will not renew.` : `It renews on ${day(s.current_period_end)} for ${PLUS_PRICE}.`}</div>`;
  if (CHARGING.includes(s.status)) return '<div class="warn">Stripe is confirming your payment. Customer Plus starts as soon as it is confirmed.</div>';
  return s.paid_until ? '<div class="warn">Your Customer Plus membership has ended. New bookings have the normal booking fee.</div>' : '';
@@ -584,7 +584,7 @@ const pages = {
   const paid = all.filter(b => b.role === 'customer' && b.payment?.status === 'paid').sort((a, b) => b.payment.paid_at.localeCompare(a.payment.paid_at));
   view.innerHTML = `<div class="panel"><h2>Payments for jobs</h2>${paid.length ? `<div class="tablewrap"><table><thead><tr><th>Date</th><th>Job</th><th class="num">Job price</th><th class="num">Booking fee</th><th class="num">Total</th><th>Status</th><th></th></tr></thead><tbody>${paid.map(b =>
    `<tr><td>${day(b.payment.paid_at)}</td><td>${esc(b.title)}<div class="meta">${esc(b.other_name)}</div></td><td class="num">${money(b.amount_cents)}</td><td class="num">${b.waived_cents ? '$0<div class="meta">Customer Plus</div>' : money(b.booking_fee_cents)}</td><td class="num">${money(b.total_cents)}</td><td>${refundText(b.payment) || 'Paid'}</td><td><button class="btn small secondary" data-action="receipt" data-id="${esc(b.id)}">Receipt</button></td></tr>`).join('')}</tbody></table></div>` : empty('You have not paid for any jobs yet.')}</div>
-   ${plus.payments.length ? `<div class="panel"><h2>Customer Plus payments</h2>${membershipPayments(plus.payments.map(p => ({...p, paid_at:p.date, plan_interval:'year'})))}</div>` : ''}`;
+   ${plus.payments.length ? `<div class="panel"><h2>Customer Plus payments</h2>${membershipPayments(plus.payments)}</div>` : ''}`;
  },
 
  /** Booking fees for everyone, and the yearly membership that removes them. */
@@ -602,7 +602,7 @@ const pages = {
     <p class="muted">You still pay the worker’s job price. Customer Plus is separate from the worker membership, TaskMate Professional – Gold, and does not change what workers pay.</p></section>
    <div class="panel"><h2>Booking fees without Customer Plus</h2><p>Creating an account and posting jobs is free. You pay one booking fee when you accept a quote and book a worker.</p>${feeTable()}
     <p class="muted">The fee pays for TaskMate’s service: finding and comparing workers, managing the booking and help if something goes wrong. It is not a charge for using a card.</p></div>
-   ${plus?.payments.length ? `<div class="panel"><h2>Customer Plus payments</h2>${membershipPayments(plus.payments.map(p => ({...p, paid_at:p.date, plan_interval:'year'})))}</div>` : ''}`;
+   ${plus?.payments.length ? `<div class="panel"><h2>Customer Plus payments</h2>${membershipPayments(plus.payments)}</div>` : ''}`;
  },
 
  async dashboard(view) {
@@ -862,7 +862,7 @@ const actions = {
   ${payNotes}${Number(d.fee) ? `<p class="meta">Booking often? <a href="#plus">Customer Plus</a> is ${PLUS_PRICE} a year with no booking fees.</p>` : ''}
   <div class="formerror"></div><button class="btn" data-action="acceptQuote" data-id="${esc(d.id)}" data-total="${Number(d.price) + Number(d.fee)}">Accept and pay ${money(Number(d.price) + Number(d.fee))}</button>`),
  async acceptQuote(d) {
-  const id = await rpc('book_quote', {p_quote:d.id, p_total_cents:Number(d.total)});
+  const id = await rpc('choose_quote', {p_quote:d.id, p_total_cents:Number(d.total)});
   // The quote is chosen now. If the payment page does not open, the booking shows how to pay.
   try { await go(['jobs/pay', {bookingId:id, totalCents:Number(d.total)}]); }
   catch (error) { await visit('bookings/customer', `Your quote is chosen, but the payment page did not open: ${error.message}`); }

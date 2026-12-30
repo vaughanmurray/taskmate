@@ -104,7 +104,7 @@ const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds
 export async function saveSubscription(db: SupabaseClient, sub: Stripe.Subscription) {
   const item = sub.items.data[0]
   await run(
-    db.rpc('svc_sync_subscription', {
+    db.rpc(productOf(sub.metadata) === 'customer_plus' ? 'svc_sync_plus' : 'svc_sync_subscription', {
       p_user: sub.metadata.user_id,
       p_subscription: sub.id,
       p_customer: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
@@ -116,7 +116,6 @@ export async function saveSubscription(db: SupabaseClient, sub: Stripe.Subscript
       p_canceled: date(sub.canceled_at),
       p_ended: date(sub.ended_at),
       p_livemode: sub.livemode,
-      p_product: productOf(sub.metadata),
     }),
   )
 }

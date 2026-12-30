@@ -47,7 +47,7 @@ export async function requireSameMode(db: SupabaseClient, livemode: boolean) {
   }
 }
 
-/** Real money only moves after an administrator has approved it in Admin > Settings. Test payments are never held up by this. */
+/** Real money only moves while live payments are open. An administrator can pause them in Admin > Settings. Test payments are never held up by this. */
 export async function paymentsOpen(db: SupabaseClient, livemode: boolean) {
   if (!livemode) return true
   return Boolean((await run(db.from('platform_settings').select('live_approved_at').single())).live_approved_at)
@@ -100,6 +100,12 @@ export async function requireUser(req: Request, db: SupabaseClient, suspendedToo
 export async function requireWorker(req: Request, db: SupabaseClient) {
   const found = await requireUser(req, db)
   if (!['worker', 'both'].includes(found.profile.role)) throw new HttpError(403, 'Activate worker access on your account first.')
+  return found
+}
+
+export async function requireCustomer(req: Request, db: SupabaseClient) {
+  const found = await requireUser(req, db)
+  if (!['customer', 'both'].includes(found.profile.role)) throw new HttpError(403, 'Activate customer access on your account first.')
   return found
 }
 

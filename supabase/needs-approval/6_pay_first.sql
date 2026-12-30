@@ -1,31 +1,40 @@
--- FOR APPROVAL. This file has NOT been run. It sits outside supabase/migrations so nothing runs it automatically.
+-- FOR APPROVAL. This is the last update for launch. Run it BEFORE publishing the website that goes with it.
+-- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
+--
+-- UPDATE 6: customers pay when they accept a quote, and the worker is paid when the job is confirmed done.
 --
 -- What it does:
---   1. Fixed booking fees in seven price brackets, which administrators can change. They replace "3%, minimum $2" for new bookings only.
---   2. TaskMate Customer Plus: $80 a year, no booking fees. It uses the same tables as the worker Gold membership, marked with "product".
---   3. Customers pay the whole amount when they accept a quote. The worker's share is sent only after the job is confirmed done,
+--   1. Customers pay the whole amount when they accept a quote. The worker's share is sent only after the job is confirmed done,
 --      or a reported problem is settled, and every other condition in private.payout_block is met.
---   4. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
---   5. Live payments stay OFF until an administrator approves them in Admin > Settings. This is a new lock on top of the old ones.
--- What stays the same: commission rates, tier rules, Gold prices and benefits, and every account, booking, review and payment already here.
+--   2. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
+--   3. A lock on live payments that administrators can close and open again in Admin > Settings.
+--   4. Administrators can hold a payout, confirm a job for a customer who stopped answering, change the booking fees and see reports.
+-- It builds on update 5: the same booking fees in platform_settings and the same Customer Plus records.
+-- What stays the same: prices, commission rates, tier rules, and every account, job, booking, review and payment already here.
 --   The one payment already made is marked as sent to its worker, because it was.
--- Needs files 1 to 4 first. Run it at the same time as the matching website is published: the older website cannot take payments with it.
--- Before running it: make a backup. See docs/database.md.
--- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
--- How to undo it: run undo/5_pay_first_and_customer_plus_undo.sql. It refuses once someone has used the new features.
+--   5. Removes five old access rules that are exact duplicates of others, or that newer checked functions replaced.
+-- No account, job, booking, payment or other record is deleted, and no table, column or function is removed.
+-- It works with the website from before it too: that one books with book_quote, as before, until the new website has opened live payments.
+-- How to undo it: run undo/6_pay_first_undo.sql. It refuses once someone has used the new features.
 
 begin;
 set local lock_timeout = '5s';
 
 do $$ begin
-  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tier_history' and column_name = 'protected')
-    or not exists (select 1 from pg_policies where schemaname = 'storage' and policyname = 'File limits') then
-    raise exception 'Stopped. Nothing was changed. Run files 1 to 4 first.';
+  if to_regprocedure('private.booking_fee_for(uuid,integer)') is null or to_regprocedure('private.file_count(text,text)') is null then
+    raise exception 'WRONG PROJECT, or an earlier update is missing. Open project ytlycbkgzlckbsxqkkus. Nothing was changed.';
+  end if;
+  if to_regprocedure('private.payout_block(uuid)') is not null then
+    raise exception 'ALREADY DONE. This update is live, so there is nothing left to run. Nothing was changed.';
+  end if;
+  if (select count(*) from pg_policies where schemaname = 'public' and tablename = 'profiles'
+      and policyname in ('Users can create own profile', 'Users can update own profile', 'Users can view own profile')) <> 3 then
+    raise exception 'Stopped: a profile rule that must stay is missing. Nothing was changed.';
   end if;
 end $$;
 
 -- Changes one part of an existing function and stops everything if that part is not exactly as reviewed.
-create function pg_temp.patch(p_fn regprocedure, p_old text, p_new text) returns void language plpgsql as $$
+create or replace function pg_temp.patch(p_fn regprocedure, p_old text, p_new text) returns void language plpgsql as $$
 declare d text := pg_get_functiondef(p_fn);
 begin
   if (length(d) - length(replace(d, p_old, ''))) <> length(p_old) then
@@ -34,87 +43,28 @@ begin
   execute replace(d, p_old, p_new);
 end $$;
 
--- ================================================================ settings and booking fees
+-- ================================================================ settings
 alter table public.platform_settings
   -- Empty means no real card may be charged and no real money may be sent to a worker.
   add column live_approved_at timestamptz,
-  add column live_approved_by uuid references auth.users(id);
-comment on column public.platform_settings.booking_fee_bps is 'Not used since the fixed fees in booking_fee_brackets.';
-
-create table public.booking_fee_brackets (
-  -- The fee applies to job prices from this amount up to the next bracket.
-  min_cents integer primary key check (min_cents >= 0),
-  fee_cents integer not null check (fee_cents between 0 and 20000),
-  updated_at timestamptz not null default now()
-);
-insert into public.booking_fee_brackets (min_cents, fee_cents) values
-  (0, 796), (5000, 1196), (10000, 1596), (15000, 2396), (20000, 3196), (25000, 3996), (30000, 4796);
-alter table public.booking_fee_brackets enable row level security;
-revoke all on public.booking_fee_brackets from anon, authenticated;
-grant select, insert, update, delete on public.booking_fee_brackets to service_role;
-
-create or replace function private.booking_fee(p_amount integer) returns integer
-language sql stable security definer set search_path = '' as $$
-  select fee_cents from public.booking_fee_brackets where min_cents <= p_amount order by min_cents desc limit 1
-$$;
+  add column live_approved_by uuid references auth.users(id),
+  -- When the website with pay-first took over. From then on nobody can book the old way, from a page that was left open.
+  add column pay_first_at timestamptz;
+-- Already on in the live database. A database rebuilt from these files needs it too.
+update public.platform_settings set fixed_booking_fees = true where fixed_booking_fees is null;
 
 create function private.payments_open() returns boolean
 language sql stable security definer set search_path = '' as $$
   select not stripe_livemode or live_approved_at is not null from public.platform_settings
 $$;
 
--- ================================================================ Customer Plus, next to the worker Gold membership
-alter table public.professional_subscriptions
-  add column product text not null default 'worker_gold' check (product in ('worker_gold','customer_plus')),
-  add constraint customer_plus_is_yearly check (product <> 'customer_plus' or plan_interval = 'year');
-alter table public.membership_payments
-  add column product text not null default 'worker_gold' check (product in ('worker_gold','customer_plus'));
-create index professional_subscriptions_product_idx on public.professional_subscriptions (user_id, product);
-
--- Customer Plus must never give a worker the Gold rate.
-select pg_temp.patch('private.is_professional(uuid)', 's.user_id = p_worker', 's.user_id = p_worker and s.product = ''worker_gold''');
-
-create function private.is_customer_plus(p_user uuid) returns boolean
-language sql stable security definer set search_path = '' as $$
-  -- Stripe takes a few hours to collect a renewal, so an active membership has two extra days. An overdue or cancelled one has none.
-  select exists (
-    select 1 from public.professional_subscriptions s, public.platform_settings c
-    where s.user_id = p_user and s.product = 'customer_plus' and s.livemode = c.stripe_livemode and s.status in ('active','past_due')
-      and s.paid_until + case when s.status = 'active' and not s.cancel_at_period_end then interval '2 days' else interval '0' end > now())
-$$;
-
-create function private.customer_fee(p_user uuid, p_amount integer) returns integer
-language sql stable security definer set search_path = '' as $$
-  select case when private.is_customer_plus(p_user) then 0 else private.booking_fee(p_amount) end
-$$;
-
-select pg_temp.patch('public.svc_membership_invoice(text,text,boolean,integer,text,timestamptz,timestamptz,boolean,text,text)',
-  'is_renewal, failure_reason, invoice_url, livemode)', 'is_renewal, failure_reason, invoice_url, livemode, product)');
-select pg_temp.patch('public.svc_membership_invoice(text,text,boolean,integer,text,timestamptz,timestamptz,boolean,text,text)',
-  'p_renewal, p_failure, p_url, s.livemode)', 'p_renewal, p_failure, p_url, s.livemode, s.product)');
-
--- The same function with one more detail. Calls that leave it out still mean the worker Gold membership.
-do $$
-declare f constant regprocedure := 'public.svc_sync_subscription(uuid,text,text,text,text,timestamptz,timestamptz,boolean,timestamptz,timestamptz,boolean)';
-  d text := pg_get_functiondef(f); n text;
-begin
-  n := replace(replace(replace(d, 'p_livemode boolean)', 'p_livemode boolean, p_product text DEFAULT ''worker_gold''::text)'),
-    'canceled_at, ended_at, livemode)', 'canceled_at, ended_at, livemode, product)'),
-    'p_canceled, p_ended, p_livemode)', 'p_canceled, p_ended, p_livemode, p_product)');
-  if length(n) - length(d) <> length(', p_product text DEFAULT ''worker_gold''::text') + length(', product') + length(', p_product') then
-    raise exception 'Stopped. Nothing was changed. svc_sync_subscription is not the version that was reviewed.';
-  end if;
-  execute 'drop function ' || f;
-  execute n;
-end $$;
-
 -- ================================================================ bookings and payments
 alter table public.bookings
   -- What the customer would have paid without Customer Plus.
   add column booking_fee_waived_cents integer not null default 0 check (booking_fee_waived_cents >= 0),
-  drop constraint bookings_stage_check,
-  add constraint bookings_stage_check check
-    (stage in ('awaiting_payment','pending','confirmed','in_progress','awaiting_confirmation','completed','disputed','cancelled'));
+  -- The quote was chosen but not paid for. The stage is still "pending", and the worker cannot accept until this is false.
+  add column awaiting_payment boolean not null default false;
+create index bookings_awaiting_payment_idx on public.bookings (created_at) where awaiting_payment;
 
 alter table public.payments
   -- When the worker's share became theirs. Empty means TaskMate must not send it yet.
@@ -128,8 +78,6 @@ create index payments_to_settle_idx on public.payments (livemode) where status =
 -- Until now every worker was sent their share in the same step as the payment.
 update public.payments set released_at = coalesce(paid_at, now()) where status = 'paid';
 
-select pg_temp.patch('private.sync_booking_status()', 'when ''pending'' then ''pending''', 'when ''awaiting_payment'' then ''pending'' when ''pending'' then ''pending''');
-select pg_temp.patch('private.chat_closed(uuid,uuid)', 'and stage = ''pending'')', 'and stage in (''awaiting_payment'',''pending''))');
 -- Customers now pay before the work, so a job counts from when it was both paid and confirmed done.
 select pg_temp.patch('private.worker_stats(uuid)', 'and p.paid_at > now()', 'and greatest(p.paid_at, b.completed_at) > now()');
 -- A worker whose quote was chosen but never paid for can still change it.
@@ -165,7 +113,8 @@ begin
 end $$;
 
 -- p_total_cents is the total the customer was shown. If the quote, fee or membership changed in the meantime, nothing is booked.
-create or replace function public.book_quote(p_quote uuid, p_total_cents integer) returns uuid
+-- The older website books with book_quote, which asks for payment at the end.
+create function public.choose_quote(p_quote uuid, p_total_cents integer) returns uuid
 language plpgsql security definer set search_path = '' as $$
 declare uid uuid := private.require_user(); q public.quotes; j public.jobs; v_id uuid; v_full integer; v_fee integer;
 begin
@@ -184,12 +133,12 @@ begin
     raise exception 'This worker has not finished setting up how they get paid, so they cannot be booked yet.';
   end if;
   v_full := private.booking_fee(q.amount_cents);
-  v_fee := private.customer_fee(uid, q.amount_cents);
+  v_fee := private.booking_fee_for(uid, q.amount_cents);
   if p_total_cents is not null and p_total_cents <> q.amount_cents + v_fee then
     raise exception 'The total has changed. Refresh the page to see the new price.';
   end if;
-  insert into public.bookings (job_id, customer_id, worker_id, quote_id, agreed_amount_cents, booking_fee_cents, booking_fee_waived_cents, booking_date, stage)
-    values (j.id, uid, q.worker_id, q.id, q.amount_cents, v_fee, v_full - v_fee, greatest(coalesce(j.preferred_date, current_date), current_date), 'awaiting_payment')
+  insert into public.bookings (job_id, customer_id, worker_id, quote_id, agreed_amount_cents, booking_fee_cents, booking_fee_waived_cents, booking_date, stage, awaiting_payment)
+    values (j.id, uid, q.worker_id, q.id, q.amount_cents, v_fee, v_full - v_fee, greatest(coalesce(j.preferred_date, current_date), current_date), 'pending', true)
     returning id into v_id;
   update public.quotes set status = 'accepted' where id = q.id;
   update public.jobs set status = 'assigned', updated_at = now() where id = j.id;
@@ -197,13 +146,18 @@ begin
   return v_id;
 end $$;
 
+select pg_temp.patch('public.book_quote(uuid,integer)', 'begin
+  select * into q', 'begin
+  if (select pay_first_at from public.platform_settings) is not null then raise exception ''TaskMate has been updated. Refresh the page, then accept the quote.''; end if;
+  select * into q');
+
 -- The customer never paid, so the job and the worker's quote go back to how they were.
 create function private.cancel_unpaid(p_booking uuid, p_by text) returns boolean
 language plpgsql security definer set search_path = '' as $$
 declare b public.bookings;
 begin
-  update public.bookings set stage = 'cancelled', cancelled_at = now(), cancelled_by = p_by, cancel_reason = 'Not paid', outcome = 'excluded', outcome_at = now()
-    where id = p_booking and stage = 'awaiting_payment' returning * into b;
+  update public.bookings set stage = 'cancelled', cancelled_at = now(), cancelled_by = p_by, cancel_reason = 'Not paid', outcome = 'excluded', outcome_at = now(), awaiting_payment = false
+    where id = p_booking and stage = 'pending' and awaiting_payment returning * into b;
   if not found then return false; end if;
   update public.payments set status = 'cancelled', updated_at = now() where booking_id = b.id and status = 'pending';
   update public.quotes set status = 'pending' where id = b.quote_id;
@@ -225,7 +179,7 @@ language plpgsql security definer set search_path = '' as $$
 declare uid uuid := private.require_user(); b public.bookings; v_date date;
 begin
   select * into b from public.bookings where id = p_booking and worker_id = uid for update;
-  if not found or b.stage <> 'pending' then raise exception 'This job is no longer waiting for your answer.'; end if;
+  if not found or b.stage <> 'pending' or b.awaiting_payment then raise exception 'This job is no longer waiting for your answer.'; end if;
   if p_accept then
     v_date := coalesce(p_date, b.booking_date);
     -- The customer has already paid, and Stripe does not let TaskMate keep the money waiting for more than 90 days.
@@ -246,11 +200,11 @@ language plpgsql security definer set search_path = '' as $$
 declare uid uuid := private.require_user(); b public.bookings; v_by text; v_outcome text; v_reopen boolean; v_paid boolean;
 begin
   select * into b from public.bookings where id = p_booking and uid in (customer_id, worker_id) for update;
-  if found and b.stage = 'awaiting_payment' and uid = b.customer_id then
+  if found and b.awaiting_payment and uid = b.customer_id then
     perform private.cancel_unpaid(b.id, 'customer');
     return;
   end if;
-  if b.id is null or b.stage not in ('pending','confirmed','in_progress') then
+  if b.id is null or b.awaiting_payment or b.stage not in ('pending','confirmed','in_progress') then
     raise exception 'This booking can no longer be cancelled. Report a problem instead.';
   end if;
   v_by := case when uid = b.worker_id then 'worker' else 'customer' end;
@@ -341,9 +295,9 @@ begin
   select * into p from public.payments where id = p_payment for update;
   select * into b from public.bookings where id = p.booking_id;
   -- Only before the first payment. A fee that was already agreed for finished work stays as it was.
-  if p.status <> 'pending' or b.stage <> 'awaiting_payment' then return p.amount_cents + p.booking_fee_cents; end if;
+  if p.status <> 'pending' or not b.awaiting_payment then return p.amount_cents + p.booking_fee_cents; end if;
   v_full := private.booking_fee(p.amount_cents);
-  v_fee := private.customer_fee(p.customer_id, p.amount_cents);
+  v_fee := private.booking_fee_for(p.customer_id, p.amount_cents);
   if p_save and v_fee <> p.booking_fee_cents then
     update public.bookings set booking_fee_cents = v_fee, booking_fee_waived_cents = v_full - v_fee where id = b.id;
     update public.payments set booking_fee_cents = v_fee, booking_fee_gst_cents = round(v_fee * gst_rate_bps / (10000.0 + gst_rate_bps)), updated_at = now() where id = p.id;
@@ -357,7 +311,7 @@ begin
   perform private.require_service();
   return (select coalesce(jsonb_agg(jsonb_build_object('booking', b.id, 'session', p.stripe_checkout_session_id)), '[]')
     from public.bookings b join public.payments p on p.booking_id = b.id
-    where b.stage = 'awaiting_payment' and p.status = 'pending' and p.livemode = p_livemode and b.created_at < now() - interval '24 hours');
+    where b.awaiting_payment and p.status = 'pending' and p.livemode = p_livemode and b.created_at < now() - interval '24 hours');
 end $$;
 create function public.svc_cancel_unpaid(p_booking uuid) returns boolean
 language plpgsql security definer set search_path = '' as $$
@@ -371,7 +325,7 @@ select pg_temp.patch('public.svc_record_job_payment(uuid,text,text,integer,integ
   '  perform private.review_worker(p.worker_id);',
   '  -- Payments from the earlier website sent the worker their share in the same step.
   if p_transfer is not null then update public.payments set released_at = now() where id = p.id; end if;
-  update public.bookings set stage = ''pending'' where id = p.booking_id and stage = ''awaiting_payment'';
+  update public.bookings set awaiting_payment = false where id = p.booking_id and awaiting_payment;
   -- Cancelled in the same moment it was paid. Nothing can be kept for a booking that does not exist.
   if not found and v_stage = ''cancelled'' then perform private.owe_refund(p.booking_id, ''all''); end if;
   perform private.review_worker(p.worker_id);');
@@ -381,25 +335,36 @@ language plpgsql security definer set search_path = '' as $$
 begin
   perform private.require_service();
   if not exists (select 1 from public.admin_users where user_id = p_admin) then raise exception 'Administrator access required.'; end if;
-  update public.platform_settings set live_approved_at = case when p_on then now() end, live_approved_by = case when p_on then p_admin end, updated_at = now();
+  update public.platform_settings set live_approved_at = case when p_on then now() end, live_approved_by = case when p_on then p_admin end,
+    pay_first_at = case when p_on then coalesce(pay_first_at, now()) else pay_first_at end, updated_at = now();
   insert into public.admin_audit_log (admin_id, action, details)
     values (p_admin, case when p_on then 'approve_live_payments' else 'pause_live_payments' end, jsonb_build_object('note', p_note));
 end $$;
 
--- ================================================================ what members see
-create or replace function public.pricing() returns jsonb
-language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('booking_fee_bps', booking_fee_bps, 'booking_fee_min_cents', booking_fee_min_cents, 'min_job_cents', min_job_cents,
-    'fees', (select jsonb_agg(jsonb_build_object('min_cents', min_cents, 'fee_cents', fee_cents) order by min_cents) from public.booking_fee_brackets),
-    'payments_open', private.payments_open()) from public.platform_settings
-$$;
+-- Opens live payments once, when the new website is published and Stripe has passed every check. The owner approved this on 29 and
+-- 30 December 2026. After that only an administrator can pause them or open them again, so a pause is never undone from here.
+create function public.svc_start_pay_first(p_checks jsonb) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare v_admin uuid := (select user_id from public.admin_users order by created_at limit 1);
+begin
+  perform private.require_service();
+  update public.platform_settings set pay_first_at = now(), live_approved_at = case when stripe_livemode then now() end,
+    live_approved_by = case when stripe_livemode then v_admin end, updated_at = now() where pay_first_at is null and v_admin is not null;
+  if not found then return false; end if;
+  insert into public.admin_audit_log (admin_id, action, details) values (v_admin, 'approve_live_payments',
+    jsonb_build_object('note', 'Opened automatically after every Stripe check passed, as the owner approved on 29 and 30 December 2026.', 'checks', p_checks));
+  return true;
+end $$;
 
-select pg_temp.patch('public.job_quotes(uuid)', '''booking_fee_cents'', private.booking_fee(q.amount_cents)',
-  '''booking_fee_cents'', private.customer_fee(uid, q.amount_cents), ''standard_fee_cents'', private.booking_fee(q.amount_cents),
+-- ================================================================ what members see
+select pg_temp.patch('public.pricing()', '''fees'', case', '''payments_open'', private.payments_open(), ''fees'', case');
+
+select pg_temp.patch('public.job_quotes(uuid)', '''booking_fee_cents'', private.booking_fee_for(uid, q.amount_cents)',
+  '''booking_fee_cents'', private.booking_fee_for(uid, q.amount_cents), ''standard_fee_cents'', private.booking_fee(q.amount_cents),
       ''can_book'', exists (select 1 from public.stripe_accounts a, public.platform_settings c
         where a.worker_id = q.worker_id and a.payouts_enabled and a.livemode = c.stripe_livemode)');
 
-select pg_temp.patch('public.my_bookings()', 'b.stage not in (''pending'',''cancelled'') then o.phone', 'b.stage not in (''awaiting_payment'',''pending'',''cancelled'') then o.phone');
+select pg_temp.patch('public.my_bookings()', '''stage'', b.stage,', '''stage'', case when b.awaiting_payment then ''awaiting_payment'' else b.stage end,');
 select pg_temp.patch('public.my_bookings()', '''failure_reason'', p.failure_reason)', '''failure_reason'', case when p.status = ''pending'' then p.failure_reason end,
           ''released'', p.released_at is not null, ''refund_due'', p.refund_due)');
 select pg_temp.patch('public.my_bookings()', '''card_dispute'', p.charge_disputed,', '''card_dispute'', p.charge_disputed,
@@ -417,24 +382,9 @@ select pg_temp.patch('public.worker_dashboard()', '(p.commission_cents * (1 - p.
   '(p.commission_cents * (1 - p.refunded_cents::numeric / p.amount_cents))) filter (where p.released_at is not null)');
 select pg_temp.patch('public.worker_dashboard()', '(p.gst_cents * (1 - p.refunded_cents::numeric / p.amount_cents))) filter (where p.status = ''paid'')',
   '(p.gst_cents * (1 - p.refunded_cents::numeric / p.amount_cents))) filter (where p.released_at is not null)');
-select pg_temp.patch('public.worker_dashboard()', 'where s.user_id = uid and', 'where s.user_id = uid and s.product = ''worker_gold'' and');
-select pg_temp.patch('public.worker_dashboard()', 'where m.user_id = uid and', 'where m.user_id = uid and m.product = ''worker_gold'' and');
-
-create function public.customer_plus() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
-declare uid uuid := private.require_user(); v_live boolean;
-begin
-  select stripe_livemode into v_live from public.platform_settings;
-  return jsonb_build_object('active', private.is_customer_plus(uid),
-    'subscription', (select jsonb_build_object('status', s.status, 'paid_until', s.paid_until, 'current_period_end', s.current_period_end,
-        'cancel_at_period_end', s.cancel_at_period_end, 'started', s.created_at)
-      from public.professional_subscriptions s where s.user_id = uid and s.product = 'customer_plus' and s.livemode = v_live order by s.created_at desc limit 1),
-    'saved_cents', (select coalesce(sum(b.booking_fee_waived_cents), 0) from public.bookings b join public.payments p on p.booking_id = b.id
-      where b.customer_id = uid and p.status = 'paid' and p.refund_status <> 'refunded' and p.livemode = v_live),
-    'payments', (select coalesce(jsonb_agg(jsonb_build_object('date', coalesce(m.paid_at, m.created_at), 'status', m.status, 'amount_cents', m.amount_cents,
-        'refunded_cents', m.refunded_cents, 'period_end', m.period_end, 'failure_reason', m.failure_reason, 'invoice_url', m.invoice_url) order by m.created_at desc), '[]')
-      from public.membership_payments m where m.user_id = uid and m.product = 'customer_plus' and m.livemode = v_live));
-end $$;
+select pg_temp.patch('public.customer_plus()', '''active'', private.has_plus(uid),', '''active'', private.has_plus(uid),
+    ''saved_cents'', (select coalesce(sum(b.booking_fee_waived_cents), 0) from public.bookings b join public.payments p on p.booking_id = b.id
+      where b.customer_id = uid and p.status = ''paid'' and p.refund_status <> ''refunded'' and p.livemode = v_live),');
 
 -- ================================================================ administrators
 create function public.admin_set_booking_fees(p_fees jsonb, p_note text) returns void
@@ -450,10 +400,9 @@ begin
   end if;
   if (select min(min_cents) from jsonb_to_recordset(p_fees) x(min_cents integer)) <> 0 then raise exception 'The first bracket must start at $0, so every job has a fee.'; end if;
   if (select count(distinct min_cents) from jsonb_to_recordset(p_fees) x(min_cents integer)) <> jsonb_array_length(p_fees) then raise exception 'Two brackets start at the same price.'; end if;
-  lock table public.booking_fee_brackets in exclusive mode;
-  select jsonb_agg(jsonb_build_object('min_cents', min_cents, 'fee_cents', fee_cents) order by min_cents) into v_old from public.booking_fee_brackets;
-  delete from public.booking_fee_brackets where true;
-  insert into public.booking_fee_brackets (min_cents, fee_cents) select min_cents, fee_cents from jsonb_to_recordset(p_fees) x(min_cents integer, fee_cents integer);
+  select booking_fees into v_old from public.platform_settings for update;
+  update public.platform_settings set updated_at = now(), booking_fees = (select jsonb_agg(jsonb_build_object('min_cents', min_cents, 'fee_cents', fee_cents) order by min_cents)
+    from jsonb_to_recordset(p_fees) x(min_cents integer, fee_cents integer));
   perform private.log_admin('change_booking_fees', null, jsonb_build_object('note', btrim(p_note), 'before', v_old, 'after', p_fees));
 end $$;
 
@@ -492,10 +441,10 @@ select pg_temp.patch('public.admin_overview()', '(commission_cents * (1 - refund
 select pg_temp.patch('public.admin_overview()', '(gst_cents * (1 - refunded_cents::numeric / amount_cents))), 0)
       from public.payments where status = ''paid''', '(gst_cents * (1 - refunded_cents::numeric / amount_cents))), 0)
       from public.payments where released_at is not null');
-select pg_temp.patch('public.admin_overview()', '''open_jobs'',', '''plus_members'', (select count(distinct user_id) from public.professional_subscriptions where private.is_customer_plus(user_id)),
-    ''plus_revenue_cents'', (select coalesce(sum(amount_cents - refunded_cents), 0) from public.membership_payments
-      where paid_at is not null and status <> ''disputed'' and product = ''customer_plus'' and livemode = c.stripe_livemode),
-    ''fees'', (select jsonb_agg(jsonb_build_object(''min_cents'', min_cents, ''fee_cents'', fee_cents) order by min_cents) from public.booking_fee_brackets),
+select pg_temp.patch('public.admin_overview()', '''open_jobs'',', '''plus_revenue_cents'', (select coalesce(sum(m.amount_cents - m.refunded_cents), 0) from public.membership_payments m
+      join public.professional_subscriptions s on s.stripe_subscription_id = m.stripe_subscription_id
+      where m.paid_at is not null and m.status <> ''disputed'' and s.product = ''customer_plus'' and m.livemode = c.stripe_livemode),
+    ''fees'', c.booking_fees,
     ''open_jobs'',');
 select pg_temp.patch('public.admin_money()', 'filter (where not charge_disputed), 0) as commission,', 'filter (where not charge_disputed and released_at is not null), 0) as commission,
       -- Paid by customers for work that is not finished. It is not TaskMate''s to spend.
@@ -504,10 +453,8 @@ select pg_temp.patch('public.admin_money()', '''owed_back_cents'', owed_back,', 
 select pg_temp.patch('public.admin_money()', '(attention is not null or', '(attention is not null or refund_due is not null
         or (status = ''paid'' and released_at is null and refund_status <> ''refunded'' and paid_at < now() - interval ''75 days'') or');
 
-select pg_temp.patch('public.admin_list(text,text)', 'm.id, m.user_id, p.display_name, u.email, m.plan_interval,', 'm.id, m.user_id, p.display_name, u.email, m.product, m.plan_interval,');
-select pg_temp.patch('public.admin_list(text,text)', 'private.is_professional(m.user_id) as benefits_active', 'case m.product when ''customer_plus'' then private.is_customer_plus(m.user_id) else private.is_professional(m.user_id) end as benefits_active');
-select pg_temp.patch('public.admin_list(text,text)', 'm.id, p.display_name, m.amount_cents, m.plan_interval,', 'm.id, p.display_name, m.product, m.stripe_fee_cents, m.amount_cents, m.plan_interval,');
-select pg_temp.patch('public.admin_list(text,text)', 'b.agreed_amount_cents, b.stage, b.outcome,', 'b.agreed_amount_cents, b.booking_fee_cents, b.booking_fee_waived_cents, b.marked_done_at, b.stage, b.outcome,');
+select pg_temp.patch('public.admin_list(text,text)', 'm.id, p.display_name, m.amount_cents, m.plan_interval,', 'm.id, p.display_name, m.stripe_fee_cents, m.amount_cents, m.plan_interval,');
+select pg_temp.patch('public.admin_list(text,text)', 'b.agreed_amount_cents, b.stage, b.outcome,', 'b.agreed_amount_cents, b.booking_fee_cents, b.booking_fee_waived_cents, b.marked_done_at, case when b.awaiting_payment then ''awaiting_payment'' else b.stage end as stage, b.outcome,');
 select pg_temp.patch('public.admin_list(text,text)', 'cu.display_name as customer, wo.display_name as worker, b.agreed_amount_cents,
         case when', 'cu.display_name as customer, wo.display_name as worker, b.agreed_amount_cents, b.booking_fee_cents,
         case when');
@@ -563,7 +510,8 @@ begin
   ), members as (
     select coalesce(sum(amount_cents) filter (where product = 'worker_gold'), 0) as gold, coalesce(sum(amount_cents) filter (where product = 'customer_plus'), 0) as plus,
       coalesce(sum(case when status = 'disputed' then amount_cents else refunded_cents end), 0) as refunded, coalesce(sum(stripe_fee_cents), 0) as stripe_fees
-    from public.membership_payments where paid_at >= v_start and paid_at < v_end and livemode = v_live
+    from (select m.*, coalesce((select s.product from public.professional_subscriptions s where s.stripe_subscription_id = m.stripe_subscription_id), 'worker_gold') as product
+      from public.membership_payments m where m.paid_at >= v_start and m.paid_at < v_end and m.livemode = v_live) m
   ), problems as (
     select p.id, j.title, p.paid_at, concat_ws('; ',
       case when p.commission_cents <> round(p.amount_cents * p.commission_rate_bps / 10000.0) then 'commission does not match the rate' end,
@@ -594,22 +542,31 @@ do $$
 declare f regprocedure;
 begin
   for f in select oid::regprocedure from pg_proc where pronamespace = 'private'::regnamespace and proname in
-    ('payments_open','is_customer_plus','customer_fee','cancel_unpaid','owe_refund','payout_block') loop
+    ('payments_open','cancel_unpaid','owe_refund','payout_block') loop
     execute format('revoke execute on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
   end loop;
   for f in select oid::regprocedure from pg_proc where pronamespace = 'public'::regnamespace and proname in
-    ('svc_sync_subscription','svc_release_payment','svc_money_due','svc_booking_total','svc_unpaid_bookings','svc_cancel_unpaid','svc_approve_live') loop
+    ('svc_start_pay_first','svc_release_payment','svc_money_due','svc_booking_total','svc_unpaid_bookings','svc_cancel_unpaid','svc_approve_live') loop
     execute format('revoke execute on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
   end loop;
   for f in select oid::regprocedure from pg_proc where pronamespace = 'public'::regnamespace and proname in
-    ('customer_plus','admin_set_booking_fees','admin_hold_payout','admin_confirm_done','admin_reconciliation') loop
+    ('choose_quote','admin_set_booking_fees','admin_hold_payout','admin_confirm_done','admin_reconciliation') loop
     execute format('revoke execute on function %s from public, anon', f);
     execute format('grant execute on function %s to authenticated, service_role', f);
   end loop;
 end $$;
-drop function pg_temp.patch(regprocedure, text, text);
+
+-- ================================================================ old access rules
+-- Other rules and permissions already stop what these would allow.
+drop policy if exists "Users create own profile" on public.profiles;
+drop policy if exists "Users update own profile" on public.profiles;
+drop policy if exists "Profiles are readable by authenticated users" on public.profiles;
+drop policy if exists "Workers can submit their own quotes" on public.quotes;
+drop policy if exists "Customers can request bookings" on public.bookings;
 
 notify pgrst, 'reload schema';
 commit;
+
+select 'DONE. The update is live. You can publish the website now.' as result;
