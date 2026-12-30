@@ -47,6 +47,17 @@ export async function requireSameMode(db: SupabaseClient, livemode: boolean) {
   }
 }
 
+/** Real money only moves while live payments are open. An administrator can pause them in Admin > Settings. Test payments are never held up by this. */
+export async function paymentsOpen(db: SupabaseClient, livemode: boolean) {
+  if (!livemode) return true
+  return Boolean((await run(db.from('platform_settings').select('live_approved_at').single())).live_approved_at)
+}
+
+/** Refuses anything that would charge a real card. Refunds and cancellations never call this. */
+export async function requirePaymentsOpen(db: SupabaseClient, livemode: boolean) {
+  if (!(await paymentsOpen(db, livemode))) throw new HttpError(503, 'Online payments are not open yet. You have not been charged.')
+}
+
 /** Each person has one saved Stripe record. Going live replaces a test one, but testing must never replace a live one. */
 export async function protectLive(db: SupabaseClient, table: 'stripe_accounts' | 'stripe_customers', column: 'worker_id' | 'user_id', userId: string, livemode: boolean) {
   if (livemode) return

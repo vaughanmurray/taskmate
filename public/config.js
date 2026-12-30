@@ -1,7 +1,7 @@
 // Supabase connection. The publishable key is safe in the browser.
 // Never put an sb_secret_, service_role or Stripe secret key in this folder.
 const LIVE = {url:'https://ytlycbkgzlckbsxqkkus.supabase.co', key:'sb_publishable_P8qsnIfryF-iuCNZv1giXw_J9b_WqJ3'};
-// A separate test project for previews. While this is empty, previews show the pages but connect to no accounts.
+// A separate test project for previews. While this is empty, previews use the sample data in demo.js and connect to no accounts.
 // See "Previews" in README.md before filling it in.
 const TEST = {url:'', key:''};
 

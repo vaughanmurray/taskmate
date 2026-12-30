@@ -1,6 +1,6 @@
 # TaskMate
 
-An Australian local job marketplace. Customers post jobs, workers quote, and the customer pays online once the work is confirmed.
+A Queensland local job marketplace. Customers post jobs for free, workers quote, and the customer pays online when they accept a quote. TaskMate sends the worker their share once the job is confirmed as done.
 
 ## How it is built
 
@@ -53,30 +53,51 @@ One email address and password covers hiring and working. The switch at the top 
 - **Dropping a tier:** a worker who falls below their tier has a 30-day grace period. When it ends they move to the tier their results match, unless they have recovered.
 - **TaskMate Professional – Gold:** $179 a month or $1,790 a year. The lowest rate that applies is used. Rates are never added.
 - **Gold protection:** a paid member can earn Platinum (11.9%). If they lose it, they pay 14%, never 18%, while the membership is paid. `worker_tiers.tier_rank` always holds the free tier, so nothing is left over when a membership ends.
-- **Booking fee:** customers pay the job price plus a fixed fee: $7.96 under $50, $11.96 from $50, $15.96 from $100, $23.96 from $150, $31.96 from $200, $39.96 from $250 and $47.96 from $300. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays. It is fixed on each booking when the quote is accepted.
-- **Switching the fixed fees:** `platform_settings.fixed_booking_fees` is empty (not switched on yet, so 3% with a $2 minimum), true (on) or false (off on purpose). `check-payments` switches it on once, within an hour of this version being published. The website reads the fees from the database, but `public/terms.html` has its own copy, so change both together.
-- **TaskMate Customer Plus:** $80 a year, for customers. New bookings have no booking fee while it is paid. It never changes a worker's commission, and Gold never removes a booking fee. `professional_subscriptions.product` says which membership a row is.
+- **Booking fee:** customers pay the job price plus one fee, set by the job price: under $50 $7.96, from $50 $11.96, from $100 $15.96, from $150 $23.96, from $200 $31.96, from $250 $39.96, from $300 $47.96. The numbers are in `platform_settings.booking_fees` and can be changed in Admin > Settings. Change `terms.html` to match. The fee is fixed on each booking. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays.
+- **Switching the fixed fees:** `platform_settings.fixed_booking_fees` is true (on), false (off on purpose, so 3% with a $2 minimum) or empty (never decided). `check-payments` switches it on once if it is empty and never changes it after that. The website follows whichever is on.
+- **TaskMate Customer Plus:** $80 a year. No booking fee on bookings paid while it is active. The database checks it when the quote is accepted and again when the checkout opens. It has nothing to do with worker commission, and worker Gold has nothing to do with booking fees. Both use `professional_subscriptions`, marked by `product`, and `membership_payments`.
 - **Lowest job price:** $20 (`min_job_cents`). Below about $12 a job can cost more in Stripe fees than TaskMate earns.
 - **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission, and as already included in the booking fee.
 
 ## How money moves
 
-1. The customer confirms the job is done, then pays the job price and booking fee on Stripe's page.
-2. Stripe sends the worker exactly their share in the same step. TaskMate keeps the rest and pays Stripe's fees from it.
+This is Stripe's "separate charges and transfers". TaskMate is the seller of record on the card payment, so it carries the risk of refunds and card disputes.
+
+The short version: **the customer pays everything when they accept a quote, TaskMate keeps the money in its Stripe balance while the work is done, the customer checks the work and releases the payment, and Stripe then transfers the worker's share.** `docs/payments.md` has each step, each state and who can do what. This is not escrow and must never be called that.
+
+1. The customer accepts a quote and pays TaskMate the job price and booking fee on Stripe's page. `bookings.awaiting_payment` is true until Stripe confirms the payment. If it is not paid within a day the booking ends and the job opens again. The worker is asked to accept only after payment.
+2. The worker marking a job as done releases nothing. The customer has to press "Confirm and release payment", or an administrator has to settle a reported problem. The money stays in TaskMate's Stripe balance. `svc_release_payment` lets the worker's share go only when `private.payout_block` finds nothing in the way: job confirmed, no open problem, refund, card dispute, fraud flag or administrator hold, amounts that add up, a finished payout account, and live payments approved. The server then makes one transfer tied to that payment.
 3. The webhook, the return page and `check-payments` (hourly) can each record the payment. Recording it twice does nothing.
    The hourly check also asks Stripe for its recent messages and handles any that never arrived, including refunds and chargebacks.
-4. Refunds come off the job price first, then the booking fee. The worker's part is taken back in proportion.
+4. Refunds come off the job price first, then the booking fee. If the worker already has their share, their part is taken back in proportion.
+   When a booking is cancelled, the database writes down what is owed (`refund_due`) and the server sends it straight away, or within the hour.
 5. While a bank disputes a payment the worker's share is taken back. It is sent again if the dispute is won.
+   Every step is also written to `payment_events` by the database itself. Nobody can edit it. Read it in Admin > Job payments > History.
 6. `worker_transfers` lists every amount sent to or taken back from a worker. `worker_payouts` lists what reached their bank.
 7. Membership payments are recorded the same three ways: webhook, return page and hourly check.
 8. If moving money fails, the reason shows in Admin > Job payments and it is tried again every hour.
-9. A refund is only called sent once Stripe confirms it. Pressing it twice sends one refund. A failed attempt can be tried again, except on a card whose bank refused a refund: Stripe blocks that card, so pay the customer another way and press "Paid another way".
+9. Stripe lets TaskMate keep a payment for up to 90 days. So workers can only accept dates in the next 60 days, and Admin warns about payments held for more than 75.
+10. A refund is only called sent once Stripe confirms it. Pressing it twice sends one refund. A failed attempt can be tried again, except on a card whose bank refused a refund: Stripe blocks that card, so pay the customer another way and press "Paid another way".
+
+## Turning on live payments
+
+The owner approved live payments on 29 and 30 December 2026. They open by themselves, once, when all of this is true:
+
+1. `supabase/needs-approval/6_pay_first.sql` has been run, and the website that goes with it is published.
+2. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
+3. Stripe has approved the account, Connect is on, the webhook is complete, and payouts from Stripe to TaskMate's own bank are **manual**. With automatic payouts Stripe would send TaskMate the money it is holding for unfinished jobs.
+
+`check-payments` looks at 20 minutes past each hour (`startPayFirst` in `netlify/lib/readiness.mts`). If a check fails nothing opens, the reason is in the function log and in Admin > Settings, and it tries again an hour later. An administrator can also open them straight away there by typing APPROVE LIVE PAYMENTS. Either way it sets `platform_settings.live_approved_at` and `pay_first_at` and is written in the activity log. Until then nobody can book or be charged on the new website.
+
+"Pause live payments" in Admin > Settings stops new checkouts and new payments to workers. Refunds and cancellations keep working. Only an administrator can open them again.
+
+When moving TaskMate's own earnings to its bank, never take out more than the available balance less the amount Admin > Overview says is being held.
 
 ## When a membership ends
 
 - Cancelling keeps the paid time and stops the next charge. If a payment is overdue it ends straight away, because Stripe would otherwise keep trying the card.
 - A full refund or a lost chargeback ends the membership in Stripe and its benefits. A message that arrives late cannot bring it back.
-- Suspending an account stops its membership renewing. Suspended members can still see and cancel it. The hourly check repeats this if it was missed.
+- Suspending an account stops its memberships renewing. Suspended members can still see and cancel it. The hourly check repeats this if it was missed.
 
 ## Settings
 
@@ -86,9 +107,13 @@ Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SE
 
 ## Previews
 
-Preview addresses contain `--`. They never connect to the live database: `public/config.js` leaves it out of the pages and `netlify/lib/server.mts` refuses it on the server. Live Stripe keys are refused too. So a preview shows the pages and layout, but nobody can log in.
+Preview addresses contain `--`. They never connect to the live database: `public/config.js` leaves it out of the pages and `netlify/lib/server.mts` refuses it on the server. Live Stripe keys are refused too.
 
-To make previews fully usable, create a second free Supabase project, build it with `docs/database.md`, put its address and publishable key in `TEST` in `public/config.js`, add the address to `Content-Security-Policy` in `netlify.toml`, and set the three `SUPABASE_*` settings for preview contexts only.
+Instead, a preview opens with sample people, jobs and payments from `public/demo.js`. The strip at the top switches between a customer, two workers and an administrator, so every step from quote to payout can be clicked through. The records stay in that browser tab, and "Start again" resets them. The published website never loads this file. `node tests/preview.mjs` checks both. Photos, documents, account suspension and Admin > Settings are not in the sample.
+
+The sample copies the rules in the database so that the screens look right. It is not proof that payments work: the other tests are. When a payment rule or a function used by the pages changes, change `public/demo.js` too.
+
+To test previews against a real database and Stripe's test mode instead, create a second free Supabase project, build it with `docs/database.md`, put its address and publishable key in `TEST` in `public/config.js`, add the address to `Content-Security-Policy` in `netlify.toml`, and set the three `SUPABASE_*` settings for preview contexts only.
 
 ## Email
 

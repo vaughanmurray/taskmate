@@ -47,13 +47,14 @@ export function pay(session) {
     session.subscription = sub.id
     return { sub, invoice: newInvoice(sub, 'subscription_create') }
   }
-  const { transfer_data: to, transfer_group, metadata } = session.payment_intent_data
-  const intent = add('intents', 'pi', 'payment_intent', { amount: session.amount_total, status: 'succeeded', metadata })
-  const transfer = add('transfers', 'tr', 'transfer', { amount: Number(to.amount), amount_reversed: 0, destination: to.destination, transfer_group, destination_payment: `py_fake_${++last}` })
-  const charge = add('charges', 'ch', 'charge', { amount: session.amount_total, amount_refunded: 0, refunded: false, disputed: false, payment_intent: intent.id, transfer: transfer.id,
+  // Customers pay TaskMate. Nothing goes to a worker until TaskMate asks for a transfer.
+  const { transfer_group, metadata } = session.payment_intent_data
+  if (session.payment_intent_data.transfer_data) throw new Error('The checkout would pay the worker straight away')
+  const intent = add('intents', 'pi', 'payment_intent', { amount: session.amount_total, status: 'succeeded', metadata, transfer_group })
+  const charge = add('charges', 'ch', 'charge', { amount: session.amount_total, amount_refunded: 0, refunded: false, disputed: false, payment_intent: intent.id, transfer: null,
     receipt_url: 'https://pay.stripe.com/fake', balance_transaction: { fee: Math.round(session.amount_total * 0.017) + 30 } })
   intent.latest_charge = charge.id; session.payment_intent = intent.id
-  return { intent, charge, transfer }
+  return { intent, charge }
 }
 /** A year passes and Stripe renews. With paid = false the card is declined. */
 export function renew(sub, paid = true) {
@@ -98,6 +99,12 @@ const ROUTES = [
   ['GET /v1/events', () => page([])],
   ['GET /v1/payouts', () => page([])],
   ['GET /v1/transfers', (b) => page(store.transfers.filter((t) => t.transfer_group === b.transfer_group))],
+  ['POST /v1/transfers', (b) => {
+    const charge = find(b.source_transaction), amount = Number(b.amount)
+    const sent = store.transfers.filter((t) => t.source_transaction === b.source_transaction).reduce((sum, t) => sum + t.amount - t.amount_reversed, 0)
+    if (!charge || sent + amount > charge.amount) throw new Refused(400, 'Transfers from a payment cannot come to more than the payment')
+    return add('transfers', 'tr', 'transfer', { ...b, amount, amount_reversed: 0, destination_payment: `py_fake_${++last}` })
+  }],
   ['GET /v1/transfers/:id/reversals', (b, id) => page(store.reversals.filter((r) => r.transfer === id))],
   ['POST /v1/transfers/:id/reversals', (b, id) => { find(id).amount_reversed += Number(b.amount); return add('reversals', 'trr', 'transfer_reversal', { amount: Number(b.amount), transfer: id }) }],
   ['GET /v1/refunds', (b) => page(store.refunds.filter((r) => r.payment_intent === b.payment_intent))],
@@ -112,6 +119,8 @@ const ROUTES = [
   ['POST /v1/billing_portal/configurations', () => ({ id: 'bpc_fake', object: 'billing_portal.configuration' })],
   ['POST /v1/billing_portal/sessions', (b) => ({ id: 'bps_fake', object: 'billing_portal.session', url: 'https://billing.stripe.com/fake', return_url: b.return_url })],
   ['GET /v1/account', () => ({ id: 'acct_fake', object: 'account', charges_enabled: true, payouts_enabled: true, settings: { dashboard: { display_name: 'TaskMate' } } })],
+  ['GET /v1/balance', () => ({ object: 'balance', available: [{ amount: 0, currency: 'aud' }], pending: [{ amount: 0, currency: 'aud' }] })],
+  ['GET /v1/balance_settings', () => ({ object: 'balance_settings', payments: { payouts: { schedule: { interval: 'manual' } } } })],
   ['GET /v1/webhook_endpoints', () => page([])],
   ['GET /v2/core/accounts', () => ({ data: [], next_page_url: null })],
   ['GET /v2/core/accounts/:id', (b, id) => ({ id, object: 'v2.core.account', requirements: { entries: [] },

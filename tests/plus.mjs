@@ -1,10 +1,9 @@
 // The fixed booking fees and Customer Plus. Uses the throwaway database and a stand-in for Stripe, so it needs no Stripe key.
 import { event, pay, renew, store } from './fake-stripe.mjs'
-import { admin, booking, call, check, eq, hook, hourly, main, one, payment, q, refused, rpc, user, visitor } from './lib.mjs'
+import { admin, booking, call, check, eq, hook, hourly, main, one, openJob, payment, q, refused, rpc, user, visitor } from './lib.mjs'
 
 const FEES = [[2000, 796], [4999, 796], [5000, 1196], [9999, 1196], [10000, 1596], [14999, 1596], [15000, 2396], [19999, 2396], [20000, 3196], [24999, 3196],
   [25000, 3996], [29999, 3996], [30000, 4796], [50000, 4796], [1000000, 4796]]
-const turnOn = () => q('update platform_settings set fixed_booking_fees = true')
 const plus = async (person) => (await rpc(person, 'customer_plus')).active
 const rate = async (person) => { const d = await rpc(person, 'worker_dashboard'); return [d.commission_bps, d.professional] }
 const saved = (person, product) => one('select product, status, plan_interval as plan, cancel_at_period_end as ending from professional_subscriptions where user_id = $1 and product = $2 order by created_at desc limit 1', [person.id, product])
@@ -27,19 +26,20 @@ const buy = async (person, product, interval) => {
 await main({
   async fixedFees() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker')
-    const before = await booking(customer, person, 6000)
-    eq('before they are switched on the fee is still 3%, minimum $2', [before.fee, (await visitor.db.rpc('pricing')).data.fees], [200, null])
+    await q('update platform_settings set fixed_booking_fees = null')
+    const before = await booking(customer, person, 6000, 'pending')
+    eq('before they are switched on the fee is 3%, minimum $2', [before.fee, (await visitor.db.rpc('pricing')).data.fees], [200, null])
     await hourly()
     eq('the hourly check switches them on', (await one('select fixed_booking_fees f from platform_settings')).f, true)
     eq('visitors see the seven fees', (await visitor.db.rpc('pricing')).data.fees.map((f) => [f.min_cents, f.fee_cents]), [[0, 796], [5000, 1196], [10000, 1596], [15000, 2396], [20000, 3196], [25000, 3996], [30000, 4796]])
     for (const [cents, fee] of FEES) {
-      const p = await payment(await booking(customer, person, cents))
+      const p = await payment(await booking(customer, person, cents, 'pending'))
       eq(`$${cents / 100} job: fee $${fee / 100}, commission still 18%`, [p.booking_fee_cents, p.commission_cents, p.worker_payout_cents], [fee, Math.round(cents * 0.18), cents - Math.round(cents * 0.18)])
     }
     eq('a job booked earlier keeps the fee the customer agreed to', (await one('select booking_fee_cents f from bookings where id = $1', [before.id])).f, 200)
     await q('update platform_settings set fixed_booking_fees = false')
     await hourly()
-    eq('switched off on purpose, it stays off', [(await one('select fixed_booking_fees f from platform_settings')).f, (await booking(customer, person, 50000)).fee], [false, 1500])
+    eq('switched off on purpose, it stays off', [(await one('select fixed_booking_fees f from platform_settings')).f, (await booking(customer, person, 50000, 'pending')).fee], [false, 1500])
     for (const [who, client] of [['a visitor', visitor.db], ['a member', customer.db]]) {
       for (const fn of ['svc_use_fixed_fees', 'svc_sync_plus']) check(`${who} cannot run ${fn}`, Boolean((await client.rpc(fn)).error))
     }
@@ -48,35 +48,51 @@ await main({
   },
 
   async wrongTotal() {
-    const customer = await user('Casey Customer'), person = await user('Wren Worker')
-    const { data } = await customer.db.from('jobs').insert({ title: 'Repair a garden fence', description: 'Replace four broken palings', category: 'Handyman', suburb: 'Ipswich', state: 'QLD', budget_cents: 20000 }).select('id').single()
-    const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 20000, p_message: 'I can do this on Friday' })
-    await turnOn()
-    await refused('a page still showing the old fee cannot book at the wrong total', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 20600 }), /quote has changed/)
-    await refused('a customer cannot leave the fee out', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 20000 }), /quote has changed/)
-    check('the right total is accepted', await rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 23196 }))
+    const customer = await user('Casey Customer'), person = await paidOut('Wren Worker')
+    const quote = await rpc(person, 'submit_quote', { p_job: await openJob(customer, 20000), p_amount_cents: 20000, p_message: 'I can do this on Friday' })
+    await refused('a page still showing an old fee cannot book at the wrong total', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20600 }), /total has changed/)
+    await refused('a customer cannot leave the fee out', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20000 }), /total has changed/)
+    check('the right total is accepted', await rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 23196 }))
   },
 
-  /** Book, do the work, pay, worker is sent their share, refund. Through the website's real server code. */
+  /** Accept a quote, pay, do the work, release, worker is sent their share once, refund. Through the website's real server code. */
   async journey() {
-    await turnOn()
     const customer = await user('Casey Customer'), person = await paidOut('Wren Worker'), boss = await admin()
-    const b = await booking(customer, person, 50000)
-    const early = await booking(customer, person, 5000, 'in_progress')
-    eq('nobody can pay before confirming the work is done', (await call('pay-job', customer, { bookingId: early.id })).http, 409)
+    const b = await booking(customer, person, 50000, 'unpaid')
+    const sent = async () => [(await payment(b)).worker_sent_cents, store.transfers.length]
+    await refused('the worker cannot accept before the customer pays', () => rpc(person, 'respond_to_booking', { p_booking: b.id, p_accept: true }), /no longer waiting/)
     eq('someone else cannot pay for it', (await call('pay-job', person, { bookingId: b.id })).http, 404)
     const [one1, two] = await Promise.all([1, 2].map(() => call('pay-job', customer, { bookingId: b.id })))
     eq('two presses open one checkout', [one1.url === two.url, openSessions().length], [true, 1])
     const session = openSessions()[0], lines = session.line_items.map((l) => [l.price_data.product_data.name, Number(l.price_data.unit_amount)])
     eq('checkout charges $500 plus $47.96', [lines, session.amount_total], [[['TaskMate job: Repair a garden fence', 50000], ['TaskMate booking fee', 4796]], 54796])
     eq('coming back before paying changes nothing', (await call('confirm-payment', customer, { bookingId: b.id })).status, 'pending')
-    const { intent, charge, transfer } = pay(session)
+    const { intent, charge } = pay(session)
     eq('the webhook records it', await send('checkout.session.completed', session), '200 OK')
+    eq('it is paid, and the worker has been sent nothing', [(await payment(b)).status, ...await sent()], ['paid', 0, 0])
+    eq('it cannot be paid again', (await call('pay-job', customer, { bookingId: b.id })).http, 409)
+
+    const nothing = async (when) => {
+      for (const who of [person, customer]) await call('settle-job', who, { bookingId: b.id })
+      await call('admin-payments', boss, { bookingId: b.id }, 'settle')
+      await hourly()
+      eq(`${when}: nobody can release it early`, await sent(), [0, 0])
+      check(`${when}: the database refuses too`, await q('update payments set released_at = now() where booking_id = $1', [b.id]).then(() => false, (e) => /before the job is confirmed done/.test(e.message)))
+    }
+    await nothing('waiting for the worker')
+    await rpc(person, 'respond_to_booking', { p_booking: b.id, p_accept: true }); await rpc(person, 'start_booking', { p_booking: b.id })
+    await nothing('work under way')
+    await rpc(person, 'mark_booking_done', { p_booking: b.id })
+    await nothing('marked as done by the worker')
+    await refused('the worker cannot confirm for the customer', () => rpc(person, 'confirm_booking_done', { p_booking: b.id }), /./)
+    await rpc(customer, 'confirm_booking_done', { p_booking: b.id })
+    await Promise.all([1, 2, 3].map(() => call('settle-job', customer, { bookingId: b.id })))
+    await hourly(); await send('checkout.session.completed', session)
     let p = await payment(b)
-    eq('worker is sent $410, 18% commission kept', [p.status, p.worker_sent_cents, p.commission_cents, transfer.amount], ['paid', 41000, 9000, 41000])
+    eq('released once: one transfer of $410, 18% commission kept', [p.worker_sent_cents, p.commission_cents, store.transfers.map((t) => [t.amount, t.source_transaction])], [41000, 9000, [[41000, charge.id]]])
     eq('TaskMate keeps commission and booking fee, less Stripe’s fee', p.platform_net_cents, 9000 + 4796 - charge.balance_transaction.fee)
     eq('the return page agrees, and nothing is counted twice', [(await call('confirm-payment', customer, { bookingId: b.id })).status, (await one('select count(*)::int n from worker_transfers')).n], ['paid', 1])
-    eq('it cannot be paid again', (await call('pay-job', customer, { bookingId: b.id })).http, 409)
+
     eq('a customer cannot send themselves a refund', (await call('admin-payments', customer, { paymentId: p.id, amountCents: 100 }, 'refund-job')).http, 403)
     eq('half back', (await call('admin-payments', boss, { paymentId: p.id, amountCents: 25000 }, 'refund-job')).confirmed, true)
     p = await payment(b)
@@ -85,13 +101,14 @@ await main({
     p = await payment(b)
     eq('then everything, with the booking fee', [p.refund_status, p.refunded_cents, p.booking_fee_refunded_cents, p.worker_sent_cents], ['refunded', 50000, 4796, 0])
     eq('Stripe returned $547.96 and no more', store.refunds.filter((r) => r.payment_intent === intent.id).reduce((sum, r) => sum + r.amount, 0), 54796)
+    const history = (await rpc(boss, 'admin_payment_history', { p_payment: p.id })).map((x) => x.event)
+    check('the payment history has every step', ['payment_requested', 'customer_paid', 'worker_accepted', 'worker_marked_done', 'customer_authorised_release', 'released', 'sent_to_worker', 'refunded', 'taken_back_from_worker'].every((x) => history.includes(x)), history)
     await rpc(boss, 'admin_money')
   },
 
   async customerPlus() {
-    await turnOn()
     const customer = await user('Pia Plus'), person = await paidOut('Wren Worker'), boss = await admin()
-    const earlier = await booking(customer, person, 50000)
+    const earlier = await booking(customer, person, 50000, 'pending')
     eq('before: normal fee', [earlier.fee, await plus(customer)], [4796, false])
     eq('there is no monthly plan', (await call('membership', customer, { product: 'customer_plus', interval: 'month' }, 'checkout')).http, 400)
     eq('an unknown membership is refused', (await call('membership', customer, { product: 'free_money', interval: 'year' }, 'checkout')).http, 400)
@@ -112,17 +129,21 @@ await main({
     eq('saved as Customer Plus', await saved(customer, 'customer_plus'), { product: 'customer_plus', status: 'active', plan: 'year', ending: false })
     eq('a second one is refused', (await call('membership', customer, { product: 'customer_plus', interval: 'year' }, 'checkout')).http, 409)
 
-    const free = await booking(customer, person, 50000), p = await payment(free)
+    const free = await booking(customer, person, 50000, 'unpaid'), p = await payment(free)
     eq('new bookings have no fee, and the worker’s commission is the same', [free.fee, p.booking_fee_cents, p.commission_cents, p.worker_payout_cents], [0, 0, 9000, 41000])
     await call('pay-job', customer, { bookingId: free.id })
     eq('checkout shows only the job price', [openSessions()[0].amount_total, openSessions()[0].line_items.length], [50000, 1])
     await send('checkout.session.completed', (pay(openSessions()[0]), store.sessions[0]))
-    eq('and it is recorded as paid', [(await payment(free)).status, (await payment(free)).worker_sent_cents], ['paid', 41000])
+    eq('and it is recorded as paid, with nothing sent to the worker yet', [(await payment(free)).status, (await payment(free)).worker_sent_cents], ['paid', 0])
     await call('admin-payments', boss, { paymentId: p.id, includeBookingFee: true }, 'refund-job')
     eq('a refund without a booking fee returns the job price', [(await payment(free)).refund_status, (await payment(free)).refunded_cents], ['refunded', 50000])
     eq('the job booked before joining keeps its fee', (await payment(earlier)).booking_fee_cents, 4796)
-    eq('someone else still pays the fee', (await booking(await user('Otto Other'), person, 50000)).fee, 4796)
-    const quotes = async () => { const { data } = await customer.db.from('jobs').select('id').eq('status', 'completed').limit(1).single(); return (await rpc(customer, 'job_quotes', { p_job: data.id }))[0].booking_fee_cents }
+    eq('someone else still pays the fee', (await booking(await user('Otto Other'), person, 50000, 'pending')).fee, 4796)
+    const quotes = async () => {
+      const job = await openJob(customer, 50000)
+      await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: 50000, p_message: 'I can do this on Friday' })
+      return (await rpc(customer, 'job_quotes', { p_job: job }))[0].booking_fee_cents
+    }
     eq('quotes show no fee', await quotes(), 0)
 
     eq('it gives no worker benefits', await rate(customer), [1800, false])
@@ -139,9 +160,8 @@ await main({
   },
 
   async plusEnds() {
-    await turnOn()
     const customer = await user('Pia Plus'), person = await user('Wren Worker'), { sub } = await buy(customer, 'customer_plus', 'year')
-    const fee = async () => (await booking(customer, person, 10000)).fee
+    const fee = async () => (await booking(customer, person, 10000, 'pending')).fee
     const booked = await booking(customer, person, 10000, 'pending')
     await send('invoice.paid', renew(sub))
     eq('a renewal is recorded', await q('select amount_cents a, is_renewal r from membership_payments order by period_start'), [{ a: 8000, r: false }, { a: 8000, r: true }])
@@ -160,7 +180,6 @@ await main({
   },
 
   async refundedPlus() {
-    await turnOn()
     const customer = await user('Pia Plus'), { sub, invoice } = await buy(customer, 'customer_plus', 'year')
     const intent = store.intents.find((i) => i.id === invoice.intent), charge = store.charges.find((c) => c.id === intent.latest_charge)
     Object.assign(charge, { amount_refunded: 8000, refunded: true })
@@ -171,15 +190,14 @@ await main({
   },
 
   async bothMemberships() {
-    await turnOn()
     const both = await user('Bo Both'), person = await user('Wren Worker'), customer = await user('Casey Customer')
     const gold = await buy(both, 'professional_gold', 'month')
-    eq('Gold: 14% as a worker, normal fee as a customer', [...await rate(both), await plus(both), (await booking(both, person, 10000)).fee], [1400, true, false, 1596])
+    eq('Gold: 14% as a worker, normal fee as a customer', [...await rate(both), await plus(both), (await booking(both, person, 10000, 'pending')).fee], [1400, true, false, 1596])
     eq('Gold is still $179 a month', gold.session.amount_total, 17900)
     const yearly = await buy(both, 'customer_plus', 'year')
     eq('one Stripe customer, two memberships', [store.customers.length, store.subs.length, store.products.length], [1, 2, 2])
-    eq('both work together', [...await rate(both), await plus(both), (await booking(both, person, 10000)).fee], [1400, true, true, 0])
-    eq('Gold’s customers still pay the fee', (await booking(customer, both, 10000)).fee, 1596)
+    eq('both work together', [...await rate(both), await plus(both), (await booking(both, person, 10000, 'pending')).fee], [1400, true, true, 0])
+    eq('Gold’s customers still pay the fee', (await booking(customer, both, 10000, 'pending')).fee, 1596)
     // The website that is live today sends no membership name. That has to keep meaning Gold.
     eq('an older page cancels Gold only', [(await call('membership', both, {}, 'cancel')).cancelAtPeriodEnd, gold.sub.cancel_at_period_end, yearly.sub.cancel_at_period_end], [true, true, false])
     await send('customer.subscription.updated', yearly.sub)

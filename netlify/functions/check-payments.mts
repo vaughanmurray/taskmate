@@ -1,9 +1,10 @@
 import type { Config, Context } from '@netlify/functions'
 import { database, isMainProject, requireSameMode, run, stripeClient } from '../lib/server.mts'
-import { catchUp, recordJobPayment, syncPayouts } from '../lib/payments.mts'
+import { catchUp, closeCheckout, recordJobPayment, settleBooking, syncPayouts } from '../lib/payments.mts'
 import { refreshAccount } from '../lib/connect.mts'
 import { catchUpEvents } from '../lib/events.mts'
 import { catchUpInvoices, stopRenewals } from '../lib/membership.mts'
+import { startPayFirst } from '../lib/readiness.mts'
 
 const HOUR = 3_600_000
 /** Netlify stops scheduled work after 30 seconds. No new step starts after this, so the last one can finish. */
@@ -40,8 +41,9 @@ export default async (_req: Request, context: Context) => {
     return next
   }
 
-  // Switches the fixed booking fees on once, now that the website showing them is published. After that it does nothing.
+  // Switches the fixed booking fees on once, if that has never been decided. After that it does nothing, so switching them off on purpose is kept.
   await attempt('booking fees', () => run(db.rpc('svc_use_fixed_fees')))
+  await attempt('opening live payments', () => startPayFirst(stripe, db, livemode))
 
   // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
   const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, hasTime))
@@ -52,14 +54,25 @@ export default async (_req: Request, context: Context) => {
   )
   await each(stuck, (row) => row.id, (row) => catchUp(stripe, db, row.stripe_payment_intent_id, true))
 
-  // 3. Checkouts still open. Stripe closes them after a day, so older ones can never be paid.
+  // 3. Refunds that are owed, and workers whose job is confirmed done. Usually this already happened when the button was pressed.
+  const due = (await attempt('money due', () => run(db.rpc('svc_money_due', { p_livemode: livemode }))) ?? []) as { id: string }[]
+  await each(due, (row) => row.id, (row) => settleBooking(stripe, db, row.id))
+
+  // 4. Checkouts still open. Stripe closes them after a day, so older ones can never be paid.
   const waiting = await run(
     db.from('payments').select('id, stripe_checkout_session_id').eq('status', 'pending').eq('livemode', livemode)
       .not('stripe_checkout_session_id', 'is', null).gte('updated_at', ago(48)).order('updated_at', { ascending: false }).limit(50),
   )
   await each(waiting, (row) => row.id, async (row) => recordJobPayment(stripe, db, await stripe.checkout.sessions.retrieve(row.stripe_checkout_session_id)))
 
-  // 4. Suspended accounts must not be charged again for a membership they cannot use.
+  // 5. Quotes that were chosen a day ago and never paid for. The job opens again so the worker is not left waiting.
+  const unpaid = (await attempt('unpaid bookings', () => run(db.rpc('svc_unpaid_bookings', { p_livemode: livemode }))) ?? []) as { booking: string; session: string | null }[]
+  await each(unpaid, (row) => row.booking, async (row) => {
+    if (row.session && (await closeCheckout(stripe, db, row.session)) === 'complete') return
+    await run(db.rpc('svc_cancel_unpaid', { p_booking: row.booking }))
+  })
+
+  // 6. Suspended accounts must not be charged again for a membership they cannot use.
   const renewing = await run(
     db.from('professional_subscriptions').select('user_id').eq('livemode', livemode).eq('cancel_at_period_end', false)
       .not('status', 'in', '("canceled","incomplete_expired")'),
@@ -69,10 +82,10 @@ export default async (_req: Request, context: Context) => {
     : []
   await each(suspended, (row) => row.id, (row) => stopRenewals(stripe, db, row.id, livemode))
 
-  // 5. Stripe retries a failed renewal for weeks, so once a day look back over a month.
+  // 7. Stripe retries a failed renewal for weeks, so once a day look back over a month.
   if (daily) await attempt('memberships', () => catchUpInvoices(stripe, db, { created: { gte: Math.floor(started / 1000) - 35 * 86400 } }))
 
-  // 6. Payout accounts. Only workers with money on its way to their bank need checking every hour. The rest are checked once a day.
+  // 8. Payout accounts. Only workers with money on its way to their bank need checking every hour. The rest are checked once a day.
   const [unpaidOut, moving, old] = await Promise.all([
     run(db.from('worker_transfers').select('worker_id').eq('livemode', livemode).eq('kind', 'sent').is('payout_id', null).gte('created_at', ago(21 * 24)).limit(500)),
     run(db.from('worker_payouts').select('worker_id').eq('livemode', livemode).in('status', ['pending', 'in_transit']).limit(500)),
@@ -87,7 +100,7 @@ export default async (_req: Request, context: Context) => {
     const account = await refreshAccount(stripe, db, id, livemode)
     if (account) await syncPayouts(stripe, db, id, account.id, livemode)
   })
-  console.log(`Handled ${missed ?? 0} missed events, ${stuck.length} retries, ${waiting.length} open checkouts, ${suspended.length} suspended members and ${reached} of ${accounts.length} payout accounts in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+  console.log(`Handled ${missed ?? 0} missed events, ${stuck.length} retries, ${due.length} refunds and worker payments due, ${unpaid.length} unpaid bookings, ${waiting.length} open checkouts, ${suspended.length} suspended members and ${reached} of ${accounts.length} payout accounts in ${((Date.now() - started) / 1000).toFixed(1)}s`)
 }
 
 export const config: Config = { schedule: '20 * * * *' }
