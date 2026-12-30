@@ -106,9 +106,13 @@ Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SE
 
 ## Previews
 
-Preview addresses contain `--`. They never connect to the live database: `public/config.js` leaves it out of the pages and `netlify/lib/server.mts` refuses it on the server. Live Stripe keys are refused too. So a preview shows the pages and layout, but nobody can log in.
+Preview addresses contain `--`. They never connect to the live database: `public/config.js` leaves it out of the pages and `netlify/lib/server.mts` refuses it on the server. Live Stripe keys are refused too.
 
-To make previews fully usable, create a second free Supabase project, build it with `docs/database.md`, put its address and publishable key in `TEST` in `public/config.js`, add the address to `Content-Security-Policy` in `netlify.toml`, and set the three `SUPABASE_*` settings for preview contexts only.
+Instead, a preview opens with sample people, jobs and payments from `public/demo.js`. The strip at the top switches between a customer, two workers and an administrator, so every step from quote to payout can be clicked through. The records stay in that browser tab, and "Start again" resets them. The published website never loads this file. `node tests/preview.mjs` checks both. Photos, documents, account suspension and Admin > Settings are not in the sample.
+
+The sample copies the rules in the database so that the screens look right. It is not proof that payments work: the other tests are. When a payment rule or a function used by the pages changes, change `public/demo.js` too.
+
+To test previews against a real database and Stripe's test mode instead, create a second free Supabase project, build it with `docs/database.md`, put its address and publishable key in `TEST` in `public/config.js`, add the address to `Content-Security-Policy` in `netlify.toml`, and set the three `SUPABASE_*` settings for preview contexts only.
 
 ## Email
 

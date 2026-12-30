@@ -20,7 +20,7 @@ await root.query('create database taskmate_next template taskmate_live')
 await runFiles(SERVER + 'taskmate_next', WAITING)
 await root.end()
 
-const all = ['database', 'membership', 'jobs', 'screens'].flatMap((file) =>
+const all = ['database', 'membership', 'jobs', 'screens', 'preview'].flatMap((file) =>
   [...fs.readFileSync(path.join(here, file + '.mjs'), 'utf8').matchAll(/^  async (\w+)\(/gm)].map(([, name]) => ({ file, name })))
 const jobs = all.filter(({ file, name }) => !chosen.length || chosen.some((c) => c === file || c === `${file}:${name}`))
 const failures = []

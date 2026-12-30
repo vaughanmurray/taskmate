@@ -181,6 +181,8 @@ summary { cursor:pointer;font-weight:700; }
 .check { display:flex;gap:9px;align-items:center;font-weight:400;font-size:15px; }
 .check input { width:18px;height:18px;margin:0; }
 fieldset { border:0;padding:0;margin:0; }
+.samplebar { display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;justify-content:center;position:relative;z-index:1; }
+.samplebar [aria-pressed] { background:var(--navy);color:#fff; }
 .testmode { background:#fff1c9;color:#7a5200;text-align:center;padding:8px 14px;font-size:14px; }
 .price-switch { display:flex;gap:12px;flex-wrap:wrap;margin:16px 0; }
 .price-switch .option { background:#1c3b6b;border:1px solid #36527b;border-radius:14px;padding:16px;flex:1 1 220px; }

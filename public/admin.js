@@ -1,6 +1,6 @@
 // The database and the server check administrator access on every request.
 // This page only displays what they return.
-import { $, api, closeModal, day, db, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
+import { $, api, closeModal, day, db, demo, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
 
 const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['jobs','Jobs'],['bookings','Bookings'],['disputes','Disputes'],
  ['reviews','Reviews'],['documents','Worker documents'],['payments','Job payments'],['waiting_payouts','Payout eligibility'],['transfers','Transfers'],['payouts','Bank payouts'],
@@ -324,5 +324,5 @@ try { allowed = Boolean(data.session) && await rpc('am_i_admin'); } catch { /* s
 if (allowed) await draw();
 else {
  $('tabs').remove();
- $('view').innerHTML = `<br><div class="panel"><h2>Administrators only</h2><p>${unavailable && !db ? esc(unavailable) : data.session ? 'This account does not have administrator access.' : 'Log in on the main site with an administrator account, then open this page again.'}</p><a class="btn" href="/#browse">Go to TaskMate</a></div>`;
+ $('view').innerHTML = `<br><div class="panel"><h2>Administrators only</h2><p>${!db ? esc(unavailable) : demo ? 'Choose Administrator at the top of this page to look around.' : data.session ? 'This account does not have administrator access.' : 'Log in on the main site with an administrator account, then open this page again.'}</p><a class="btn" href="/#browse">Go to TaskMate</a></div>`;
 }

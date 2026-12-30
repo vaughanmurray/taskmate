@@ -23,7 +23,9 @@ try {
 } catch (error) {
  console.error('Supabase could not start:', error);
 }
-export const db = client;
+// Previews are kept away from customers' accounts, so they get sample data to click through. The published website never loads it.
+export const demo = IS_PREVIEW && !SUPABASE_URL ? await import('./demo.js').catch(error => { console.error('Sample data could not start:', error); return null; }) : null;
+export const db = demo?.db ?? client;
 /** Why there are no accounts to talk to. Only used when db is null. */
 export const unavailable = IS_PREVIEW && !SUPABASE_URL
  ? 'This is a preview of TaskMate. To protect real customers it is not connected to any accounts, jobs or payments.'
@@ -48,6 +50,7 @@ export const rpc = (name, args) => ok(db?.rpc(name, args));
 /** Calls one of TaskMate's own payment endpoints as the signed-in user. */
 export async function api(path, body = {}) {
  if (!db) throw new Error(unavailable);
+ if (demo) return demo.api(path, body);
  const {data} = await db.auth.getSession();
  let response;
  try {

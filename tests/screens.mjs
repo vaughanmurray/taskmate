@@ -72,22 +72,6 @@ await main({
     }))
   },
 
-  async previews() {
-    for (const [host, size] of [['deploy-preview-9--taskmate-8ege.netlify.app', 'computer'], ['agent-abc--taskmate-8ege.netlify.app', 'phone']]) {
-      for (const address of ['/', '/#membership', '/admin.html']) {
-        const view = await open(null, address, size, host)
-        check(`${address} on a preview explains itself`, /not connected to any accounts/.test(await view.text()), (await view.text()).slice(0, 300))
-        eq(`${address} on a preview never contacts the customer database`, view.outside.filter((h) => /supabase/.test(h)), [])
-        eq(`${address} on a preview has no script errors`, view.problems, [])
-      }
-      const view = await open(null, '/', size, host)
-      await view.page.locator('[data-action="auth"][data-screen="login"]').first().click()
-      check('logging in on a preview explains itself', /Accounts are unavailable[\s\S]*not connected to any accounts/.test(await view.text()))
-    }
-    const live = await open(null, '/', 'computer', 'taskmate-8ege.netlify.app')
-    check('the published website still connects', live.outside.some((h) => h === 'ytlycbkgzlckbsxqkkus.supabase.co') && !/This is a preview/.test(await live.text()), live.outside)
-  },
-
   async customerAndWorker() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker')
     await q("insert into stripe_accounts (worker_id, stripe_account_id, payouts_enabled, details_submitted, livemode) values ($1, 'acct_screen', true, true, false)", [person.id])

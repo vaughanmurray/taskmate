@@ -1,5 +1,5 @@
 import { SUPABASE_URL } from './config.js';
-import { $, api, closeModal, day, db, esc, formEnd, listen, money, ok, openModal, percent, rpc, say, today, unavailable } from './lib.js';
+import { $, api, closeModal, day, db, demo, esc, formEnd, listen, money, ok, openModal, percent, rpc, say, today, unavailable } from './lib.js';
 
 const CATEGORIES = ['Handyman','Cleaning','Gardening','Painting','Delivery','Floor sanding','Moving','Other'];
 const NAME_NOTE = 'Your full name is private. Other people see only your first name and the first letter of your surname, like “Vaughan M.”';
@@ -102,6 +102,7 @@ function showAuth(screen, start) {
  if (!db) {
   return openModal('<h2>Accounts are unavailable</h2><div class="error">' + unavailable + '</div>');
  }
+ if (demo) return openModal(demo.picker());
  if (screen === 'resend') {
   return openModal(`<h2>Get a new confirmation link</h2>
    <form data-form="resend">

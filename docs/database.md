@@ -72,6 +72,7 @@ You need Node 22 or later, a local Postgres 17 where the `postgres` user can con
 npm install && cd tests && npm install && npx playwright install chromium
 STRIPE_TEST_KEY=sk_test_… TEST_POSTGRES=postgres://postgres@127.0.0.1:54321/ POSTGREST=/path/to/postgrest node run.mjs
 node run.mjs jobs:refunds          # one scenario
+node preview.mjs                   # sample previews only. Needs no database or Stripe key
 ```
 
 The website and these tests need the waiting change. Everything takes about three minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried. If only `jobs:refundRefusedByBank` fails, Stripe’s test card did not refuse the refund that day, as happened on 30 December 2026. `jobs:refundRefusedActedOut` checks the same handling without relying on it.
