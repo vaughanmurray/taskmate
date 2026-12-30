@@ -48,7 +48,7 @@ netlify blobs:get database-backups NAME.zip --output NAME.zip
 
 ## The waiting change
 
-One change is waiting: `6_pay_first.sql`. **Run it before publishing the website that goes with it.** The website from before it keeps working after it, so there is no rush between the two steps. If the new website is published first, nothing breaks and nobody is charged, but quotes cannot be booked until the file has been run.
+One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **Run it before publishing the website that goes with it.** The website from before it keeps working after it, so there is no rush between the two steps. If the new website is published first, nothing breaks and nobody is charged, but quotes cannot be booked until the file has been run.
 
 1. Supabase > SQL Editor > paste the whole file > Run. It is one step: if any line fails, nothing changes. It says DONE at the end. If it says ALREADY DONE, it was run before.
 2. Open the website, log in, and open Admin > Overview.

@@ -62,13 +62,16 @@ One email address and password covers hiring and working. The switch at the top 
 
 This is Stripe's "separate charges and transfers". TaskMate is the seller of record on the card payment, so it carries the risk of refunds and card disputes.
 
-1. The customer accepts a quote and pays TaskMate the job price and booking fee on Stripe's page. `bookings.awaiting_payment` is true until then, and is released after a day if it is not paid. The worker is asked to accept only after payment.
-2. The money stays in TaskMate's Stripe balance. `svc_release_payment` lets the worker's share go only when `private.payout_block` finds nothing in the way: job confirmed, no open problem, refund, card dispute, fraud flag or administrator hold, amounts that add up, a finished payout account, and live payments approved. The server then makes one transfer tied to that payment.
+The short version: **the customer pays everything when they accept a quote, TaskMate keeps the money in its Stripe balance while the work is done, the customer checks the work and releases the payment, and Stripe then transfers the worker's share.** `docs/payments.md` has each step, each state and who can do what. This is not escrow and must never be called that.
+
+1. The customer accepts a quote and pays TaskMate the job price and booking fee on Stripe's page. `bookings.awaiting_payment` is true until Stripe confirms the payment. If it is not paid within a day the booking ends and the job opens again. The worker is asked to accept only after payment.
+2. The worker marking a job as done releases nothing. The customer has to press "Confirm and release payment", or an administrator has to settle a reported problem. The money stays in TaskMate's Stripe balance. `svc_release_payment` lets the worker's share go only when `private.payout_block` finds nothing in the way: job confirmed, no open problem, refund, card dispute, fraud flag or administrator hold, amounts that add up, a finished payout account, and live payments approved. The server then makes one transfer tied to that payment.
 3. The webhook, the return page and `check-payments` (hourly) can each record the payment. Recording it twice does nothing.
    The hourly check also asks Stripe for its recent messages and handles any that never arrived, including refunds and chargebacks.
 4. Refunds come off the job price first, then the booking fee. If the worker already has their share, their part is taken back in proportion.
    When a booking is cancelled, the database writes down what is owed (`refund_due`) and the server sends it straight away, or within the hour.
 5. While a bank disputes a payment the worker's share is taken back. It is sent again if the dispute is won.
+   Every step is also written to `payment_events` by the database itself. Nobody can edit it. Read it in Admin > Job payments > History.
 6. `worker_transfers` lists every amount sent to or taken back from a worker. `worker_payouts` lists what reached their bank.
 7. Membership payments are recorded the same three ways: webhook, return page and hourly check.
 8. If moving money fails, the reason shows in Admin > Job payments and it is tried again every hour.

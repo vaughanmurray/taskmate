@@ -341,7 +341,7 @@ function bookingCard(b) {
  const report = act('reportProblem', 'Report a problem', 'secondary'), cancel = act('askCancel', 'Cancel booking', 'danger');
  let text = '', buttons = '';
  if (b.stage === 'awaiting_payment') {
-  text = worker ? 'The customer chose your quote. You can accept the job once they have paid.' : `Not booked yet. Pay ${money(b.total_cents)} to confirm it. The job opens to other workers again if it is not paid within a day.`;
+  text = worker ? 'The customer chose your quote. You can accept the job once they have paid.' : `Not booked yet. Pay ${money(b.total_cents)} now, and the worker is asked to accept once Stripe confirms your payment. The job opens to other workers again if it is not paid within a day.`;
   if (p?.failure_reason && !worker) text += ` The last payment did not go through: ${p.failure_reason}`;
   buttons = worker ? '' : act('askPay', `Review and pay ${money(b.total_cents)}`) + act('cancelUnpaid', 'Choose someone else', 'secondary');
  } else if (b.stage === 'pending') {
@@ -352,8 +352,10 @@ function bookingCard(b) {
  } else if (b.stage === 'in_progress') {
   text = 'Work is under way.'; buttons = (worker ? act('markDone', 'Mark as done') + report + cancel : report);
  } else if (b.stage === 'awaiting_confirmation') {
-  text = worker ? 'Waiting for the customer to confirm the job is done.' : 'The worker says this job is done. Please check the work. The worker is paid once you confirm.';
-  buttons = (worker ? '' : act('confirmDone', 'Confirm job is done')) + report;
+  const paid = p?.status === 'paid'; // Bookings made on the earlier website are paid for afterwards.
+  text = worker ? `Waiting for the customer to check the work and ${paid ? 'release your payment' : 'confirm the job is done'}.`
+   : `The worker says this job is done. Please check the work. ${paid ? 'TaskMate keeps your payment until you release it, or until a reported problem is settled.' : 'You pay once you confirm.'}`;
+  buttons = (worker ? '' : act('confirmDone', paid ? 'Confirm and release payment' : 'Confirm job is done')) + report;
  } else if (b.stage === 'disputed') {
   text = `A problem was reported. TaskMate is reviewing it${p?.status === 'paid' && !p.released ? ', and the worker is not paid until it is settled' : ''}.`;
  } else if (b.stage === 'cancelled') {
@@ -496,7 +498,7 @@ const pages = {
   const bookings = all.filter(b => b.role === 'customer'), open = jobs.filter(j => j.status === 'open'), link = '#bookings/customer';
   const tasks = [
    ...open.filter(quotesWaiting).map(j => [`Compare ${count(quotesWaiting(j), 'quote')}`, j.title, '#job/' + j.id]),
-   ...bookings.filter(b => b.stage === 'awaiting_confirmation').map(b => ['Check the work and confirm it is done', b.title, link]),
+   ...bookings.filter(b => b.stage === 'awaiting_confirmation').map(b => ['Check the work, then release the payment', b.title, link]),
    ...bookings.filter(b => ['awaiting_payment','completed'].includes(b.stage) && b.payment?.status === 'pending').map(b => [`Pay ${money(b.total_cents)}`, b.title, link]),
    ...bookings.filter(b => b.can_review).map(b => ['Review the worker', b.title, link])
   ];
@@ -681,7 +683,7 @@ const pages = {
       ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership" data-product="worker_gold">Keep my membership</button>' : cancelMembershipButton('worker_gold', s)}` : ''}
     ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="worker">Create a free account</button>' : !isWorker() ? `<p class="muted">Activate worker access on this account to join.</p>${activateButton('worker')}` : ''}</section>
    ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2>${membershipPayments(d.membership_payments)}</div>` : ''}
-   <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of the job price before your share is sent. No job, no fee. TaskMate pays the card processing cost.</li><li>Customers pay when they book you. Your share is sent after they confirm the job is done.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>If your results drop below your tier, you have 30 days to recover before it changes.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
+   <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of the job price before your share is sent. No job, no fee. TaskMate pays the card processing cost.</li><li>Customers pay when they book you. TaskMate keeps the payment, and sends your share after they confirm the job is done and release it.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>If your results drop below your tier, you have 30 days to recover before it changes.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
  },
 
  async profile(view) {
@@ -831,7 +833,7 @@ function showReceipt(b, heading) {
 }
 /** Shown each time before a customer pays for a job. */
 const payNotes = `<ul class="meta"><li>You pay the full amount now on Stripe’s secure page, in Australian dollars. TaskMate never sees your card number.</li>
- <li>TaskMate sends the worker their share only after you confirm the job is done, or after a reported problem is settled.</li>
+ <li>TaskMate keeps your payment while the work is done. The worker is sent their share only after you confirm the job is done and release the payment, or after a reported problem is settled.</li>
  <li>If the worker declines or cancels, you get everything back. If you change your mind after they accept, you get the job price back but not the booking fee.</li>
  <li>There is no extra charge for using a card. See the <a href="/refunds" target="_blank">Refund Policy</a>.</li></ul>`;
 /** Starts a refund or a worker's payment straight away. If this does not get through, the hourly check does it. */
@@ -879,8 +881,15 @@ const actions = {
  async declineJob(d) { await rpc('respond_to_booking', {p_booking:d.id, p_accept:false}); await settle(d.id); await draw(); say('You declined the job, and the customer is being refunded. This does not affect your completion rate.'); },
  async cancelUnpaid(d) { await rpc('cancel_booking', {p_booking:d.id, p_reason_code:'not_paid'}); await settle(d.id); await draw(); say('Your job is open again and you can choose another quote. You have not been charged.'); },
  startJob: change('start_booking', 'Job started.'),
- markDone: change('mark_booking_done', 'Marked as done. The customer has been asked to confirm.'),
- confirmDone: d => openModal(`<h2>Is the job done?</h2><p>Confirm only when you are happy with the work. TaskMate then sends the worker their share.</p><p class="muted">If something is not right, close this and choose “Report a problem” instead.</p><div class="formerror"></div><button class="btn" data-action="confirmDoneNow" data-id="${esc(d.id)}">Yes, the job is done</button>`),
+ markDone: change('mark_booking_done', 'Marked as done. The customer has been asked to check the work and release your payment.'),
+ async confirmDone(d) {
+  const b = await findBooking(d.id), paid = b.payment?.status === 'paid';
+  openModal(`<h2>${paid ? 'Release the payment?' : 'Is the job done?'}</h2><p>${esc(b.title)}<br><span class="muted">Worker: ${esc(b.other_name)}</span></p>${paid
+   ? `<p>By pressing the button below you confirm that this job has been completed to your satisfaction, and you authorise TaskMate to release your <strong>${money(b.amount_cents - b.payment.refunded_cents)}</strong> job payment. TaskMate keeps its commission and sends the rest to the worker.</p>`
+   : '<p>Confirm only when you are happy with the work. You then pay for the job.</p>'}
+   <p class="muted">If something is not right, close this and choose “Report a problem” instead.${paid ? ' Your payment then stays with TaskMate until the problem is settled.' : ''}</p>
+   <div class="formerror"></div><button class="btn" data-action="confirmDoneNow" data-id="${esc(d.id)}">${paid ? 'Confirm and release payment' : 'Yes, the job is done'}</button>`);
+ },
  async confirmDoneNow(d) { await rpc('confirm_booking_done', {p_booking:d.id}); await settle(d.id); closeModal(); await draw(); say('Thanks for confirming. You can review the worker now.'); },
  async askPay(d) {
   const b = await findBooking(d.id);

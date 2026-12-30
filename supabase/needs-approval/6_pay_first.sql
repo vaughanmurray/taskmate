@@ -9,10 +9,12 @@
 --   2. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
 --   3. A lock on live payments that administrators can close and open again in Admin > Settings.
 --   4. Administrators can hold a payout, confirm a job for a customer who stopped answering, change the booking fees and see reports.
+--   5. A permanent history of every payment: who did what, and what Stripe confirmed. Nobody can edit it, and only administrators can read it.
+--      The database also refuses to release a worker's share before the job is confirmed done, whatever the website asks.
 -- It builds on update 5: the same booking fees in platform_settings and the same Customer Plus records.
 -- What stays the same: prices, commission rates, tier rules, and every account, job, booking, review and payment already here.
 --   The one payment already made is marked as sent to its worker, because it was.
---   5. Removes five old access rules that are exact duplicates of others, or that newer checked functions replaced.
+--   6. Removes five old access rules that are exact duplicates of others, or that newer checked functions replaced.
 -- No account, job, booking, payment or other record is deleted, and no table, column or function is removed.
 -- It works with the website from before it too: that one books with book_quote, as before, until the new website has opened live payments.
 -- How to undo it: run undo/6_pay_first_undo.sql. It refuses once someone has used the new features.
@@ -537,12 +539,151 @@ begin
   return r;
 end $$;
 
+-- ================================================================ payment history and last line of defence
+-- Every step of every payment, written by the database itself, so no part of the website can move money without a line here.
+-- Lines are only ever added. "actor_id" is the person who was signed in. It is empty for Stripe's messages and the hourly check.
+create table public.payment_events (
+  id bigint generated always as identity primary key,
+  payment_id uuid not null references public.payments(id),
+  event text not null,
+  actor_id uuid,
+  details jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+create index payment_events_payment_idx on public.payment_events (payment_id, id);
+alter table public.payment_events enable row level security;
+revoke all on public.payment_events from public, anon, authenticated, service_role;
+grant select on public.payment_events to service_role;
+
+create function private.keep_payment_events() returns trigger language plpgsql set search_path = '' as $$
+begin raise exception 'The payment history cannot be changed.'; end $$;
+create trigger keep_payment_events before update or delete on public.payment_events for each row execute function private.keep_payment_events();
+
+create function private.note_payment(p_payment uuid, p_event text, p_details jsonb) returns void
+language sql security definer set search_path = '' as $$
+  insert into public.payment_events (payment_id, event, actor_id, details) values (p_payment, p_event, auth.uid(), jsonb_strip_nulls(p_details))
+$$;
+
+-- Whatever the server asks for, a share is never released before the job is confirmed done, and a release or a payment is never undone.
+create function private.guard_payment() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if old.status = 'paid' and new.status <> 'paid' then raise exception 'A payment that was received stays recorded as paid.'; end if;
+  if new.released_at is distinct from old.released_at then
+    if old.released_at is not null then raise exception 'This payment was already released.'; end if;
+    -- The earlier website sent the worker their share in the same step as the payment, so there it is only being written down.
+    if new.stripe_transfer_id is null and (new.payout_hold is not null or new.refund_due is not null
+      or not exists (select 1 from public.bookings where id = new.booking_id and stage = 'completed')) then
+      raise exception 'The worker’s share cannot be released before the job is confirmed done.';
+    end if;
+  end if;
+  return new;
+end $$;
+create trigger guard_payment before update on public.payments for each row execute function private.guard_payment();
+
+create function private.track_payment() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_back integer;
+begin
+  if tg_op = 'INSERT' then
+    perform private.note_payment(new.id, 'payment_requested', jsonb_build_object('job_cents', new.amount_cents, 'booking_fee_cents', new.booking_fee_cents));
+    return null;
+  end if;
+  if new.booking_fee_cents <> old.booking_fee_cents then
+    perform private.note_payment(new.id, 'booking_fee_changed', jsonb_build_object('from_cents', old.booking_fee_cents, 'to_cents', new.booking_fee_cents));
+  end if;
+  if new.stripe_checkout_session_id is distinct from old.stripe_checkout_session_id then
+    perform private.note_payment(new.id, 'checkout_opened', jsonb_build_object('checkout', new.stripe_checkout_session_id));
+  end if;
+  if new.failed_at is not null and new.failed_at is distinct from old.failed_at then
+    perform private.note_payment(new.id, 'payment_failed', jsonb_build_object('reason', new.failure_reason));
+  end if;
+  if new.status = 'paid' and old.status <> 'paid' then
+    perform private.note_payment(new.id, 'customer_paid', jsonb_build_object('paid_cents', new.amount_cents + new.booking_fee_cents, 'job_cents', new.amount_cents,
+      'booking_fee_cents', new.booking_fee_cents, 'commission_bps', new.commission_rate_bps, 'commission_cents', new.commission_cents, 'gst_cents', new.gst_cents,
+      'worker_share_cents', new.worker_payout_cents, 'payment', new.stripe_payment_intent_id, 'charge', new.stripe_charge_id));
+  elsif new.status <> old.status then
+    perform private.note_payment(new.id, 'payment_' || new.status, '{}');
+  elsif new.status = 'paid' and (new.commission_cents, new.gst_cents, new.worker_payout_cents) is distinct from (old.commission_cents, old.gst_cents, old.worker_payout_cents) then
+    perform private.note_payment(new.id, 'commission_changed', jsonb_build_object('commission_bps', new.commission_rate_bps, 'commission_cents', new.commission_cents,
+      'gst_cents', new.gst_cents, 'worker_share_cents', new.worker_payout_cents));
+  end if;
+  if new.payout_hold is distinct from old.payout_hold then
+    perform private.note_payment(new.id, case when new.payout_hold is null then 'hold_lifted' else 'put_on_hold' end, jsonb_build_object('note', new.payout_hold));
+  end if;
+  if new.released_at is not null and old.released_at is null then
+    perform private.note_payment(new.id, 'released', jsonb_build_object('worker_share_cents', new.worker_payout_cents));
+  end if;
+  if new.refund_due is not null and new.refund_due is distinct from old.refund_due then
+    perform private.note_payment(new.id, 'refund_owed', jsonb_build_object('what', new.refund_due));
+  end if;
+  v_back := new.refunded_cents + new.booking_fee_refunded_cents - old.refunded_cents - old.booking_fee_refunded_cents;
+  if v_back <> 0 then
+    perform private.note_payment(new.id, case when v_back > 0 then 'refunded' else 'refund_failed' end, jsonb_build_object('cents', abs(v_back),
+      'total_refunded_cents', new.refunded_cents + new.booking_fee_refunded_cents));
+  end if;
+  if new.dispute_status is distinct from old.dispute_status then
+    perform private.note_payment(new.id, 'bank_dispute', jsonb_build_object('status', new.dispute_status));
+  end if;
+  if new.is_fraudulent <> old.is_fraudulent then
+    perform private.note_payment(new.id, case when new.is_fraudulent then 'flagged_as_fraud' else 'fraud_flag_cleared' end, '{}');
+  end if;
+  if new.attention is not null and new.attention is distinct from old.attention then
+    perform private.note_payment(new.id, 'needs_attention', jsonb_build_object('what', new.attention));
+  end if;
+  return null;
+end $$;
+create trigger track_payment after insert or update on public.payments for each row execute function private.track_payment();
+
+-- These rows are only written from Stripe's own list of transfers, so a line here means Stripe really moved the money.
+create function private.track_transfer() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.note_payment(new.payment_id, case new.kind when 'sent' then 'sent_to_worker' else 'taken_back_from_worker' end,
+    jsonb_build_object('cents', new.amount_cents, 'transfer', new.stripe_transfer_id));
+  return null;
+end $$;
+create trigger track_transfer after insert on public.worker_transfers for each row execute function private.track_transfer();
+
+create function private.track_booking() returns trigger language plpgsql security definer set search_path = '' as $$
+declare p public.payments;
+begin
+  select * into p from public.payments where booking_id = new.id;
+  if not found then return null; end if;
+  perform private.note_payment(p.id, case
+      when new.stage = 'confirmed' then 'worker_accepted'
+      when new.stage = 'in_progress' then 'work_started'
+      when new.stage = 'awaiting_confirmation' then 'worker_marked_done'
+      when new.stage = 'disputed' then 'problem_reported'
+      when old.stage = 'disputed' then 'problem_settled'
+      when new.stage = 'completed' and auth.uid() = new.customer_id then 'customer_authorised_release'
+      when new.stage = 'completed' then 'administrator_confirmed_done'
+      else 'booking_' || new.stage end,
+    case when new.stage = 'cancelled' then jsonb_build_object('by', new.cancelled_by, 'reason', new.cancel_reason)
+      when new.stage = 'completed' then jsonb_build_object('job_cents', p.amount_cents) else '{}' end);
+  return null;
+end $$;
+create trigger track_booking after update of stage on public.bookings for each row when (new.stage is distinct from old.stage) execute function private.track_booking();
+
+-- Payments from before today start with what is known about them now.
+insert into public.payment_events (payment_id, event, details)
+  select id, 'history_started', jsonb_strip_nulls(jsonb_build_object('status', status, 'job_cents', amount_cents, 'booking_fee_cents', booking_fee_cents, 'commission_cents', commission_cents,
+    'worker_sent_cents', worker_sent_cents, 'refunded_cents', refunded_cents + booking_fee_refunded_cents, 'payment', stripe_payment_intent_id)) from public.payments;
+
+create function public.admin_payment_history(p_payment uuid) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform private.require_admin();
+  return (select coalesce(jsonb_agg(jsonb_build_object('at', e.created_at, 'event', e.event, 'details', e.details, 'by', case
+      when e.actor_id is null then 'TaskMate and Stripe, automatically'
+      when e.actor_id = p.customer_id then n.display_name || ' (customer)' when e.actor_id = p.worker_id then n.display_name || ' (worker)'
+      else coalesce(n.display_name, 'Unknown') || ' (administrator)' end) order by e.id), '[]')
+    from public.payment_events e join public.payments p on p.id = e.payment_id left join public.profiles n on n.id = e.actor_id where e.payment_id = p_payment);
+end $$;
+
 -- ================================================================ permissions
 do $$
 declare f regprocedure;
 begin
   for f in select oid::regprocedure from pg_proc where pronamespace = 'private'::regnamespace and proname in
-    ('payments_open','cancel_unpaid','owe_refund','payout_block') loop
+    ('payments_open','cancel_unpaid','owe_refund','payout_block','keep_payment_events','note_payment','guard_payment','track_payment','track_transfer','track_booking') loop
     execute format('revoke execute on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
   end loop;
@@ -552,7 +693,7 @@ begin
     execute format('grant execute on function %s to service_role', f);
   end loop;
   for f in select oid::regprocedure from pg_proc where pronamespace = 'public'::regnamespace and proname in
-    ('choose_quote','admin_set_booking_fees','admin_hold_payout','admin_confirm_done','admin_reconciliation') loop
+    ('choose_quote','admin_set_booking_fees','admin_hold_payout','admin_confirm_done','admin_reconciliation','admin_payment_history') loop
     execute format('revoke execute on function %s from public, anon', f);
     execute format('grant execute on function %s to authenticated, service_role', f);
   end loop;

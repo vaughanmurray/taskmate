@@ -52,6 +52,10 @@ await main({
     eq('once confirmed, one transfer of $410 comes out of this payment, however often it is asked for', transfers.map((t) => [t.amount, t.source_transaction, t.destination]), [[41000, charge.latest_charge.id, person.account]])
     s = await state(p.id)
     eq('it is recorded', [s.sent, s.attention], [41000, null])
+    const story = await q('select event, actor_id, details from payment_events where payment_id = $1 order by id', [p.id])
+    eq('every step is in the permanent history, in order', story.map((x) => x.event).filter((x) => x !== 'checkout_opened'), ['payment_requested', 'payment_failed', 'customer_paid', 'worker_accepted', 'work_started', 'worker_marked_done', 'customer_authorised_release', 'released', 'sent_to_worker'])
+    const by = (event) => story.find((x) => x.event === event)
+    eq('with who did it and what Stripe says', [by('worker_marked_done').actor_id, by('customer_authorised_release').actor_id, by('sent_to_worker').actor_id, by('sent_to_worker').details], [person.id, customer.id, null, { cents: 41000, transfer: transfers[0].id }])
     eq('TaskMate keeps commission + booking fee − Stripe’s fee', s.net, 9000 + 4796 - s.sf)
     eq('the worker sees it as earned, with nothing waiting', await rpc(person, 'worker_dashboard').then((d) => [d.totals.paid_cents, d.totals.held_cents]), [50000, 0])
   },
@@ -103,6 +107,51 @@ await main({
     await hourly()
     s = await state(key)
     eq('the next hour sends it', [s.sent, s.attention, (await sentTo(key)).length], [8200, null, 1])
+  },
+
+  /** The whole journey for each commission tier, with real Stripe test transfers: held, not released by the worker, then released by the customer. */
+  async tiers() {
+    const people = await Promise.all([1, 2, 3, 4].map((n) => user(`Customer ${['One', 'Two', 'Three', 'Four'][n - 1]}`)))
+    const workers = []
+    for (const rank of [1, 2, 3, 4]) {
+      const person = await worker(`Tier Worker${'abcd'[rank - 1]}`)
+      await q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, $2, now(), now(), now() + interval '20 days')
+        on conflict (worker_id) do update set tier_rank = excluded.tier_rank, grace_started_at = excluded.grace_started_at, grace_ends_at = excluded.grace_ends_at`, [person.id, rank])
+      workers.push(person)
+    }
+    await Promise.all([['Bronze', 1800, 41000], ['Silver', 1600, 42000], ['Gold', 1400, 43000], ['Platinum', 1190, 44050]].map(async ([name, bps, share], i) => {
+      const customer = people[i], person = workers[i]
+      const b = await booking(customer, person, 50000, 'awaiting', 'pm_card_visa'), id = (await payment(b)).id
+      await Promise.all([settle(person, b), settle(person, b)])
+      await refused(`${name}: the worker cannot confirm their own job`, () => rpc(person, 'confirm_booking_done', { p_booking: b.id }), /not marked/)
+      eq(`${name}: paid and marked as done, but the money stays with TaskMate`, [(await state(id)).status, (await state(id)).sent, (await sentTo(id)).length], ['paid', 0, 0])
+      await rpc(customer, 'confirm_booking_done', { p_booking: b.id })
+      await refused(`${name}: confirming twice`, () => rpc(customer, 'confirm_booking_done', { p_booking: b.id }), /not marked/)
+      await Promise.all([settle(customer, b), settle(customer, b)])
+      const p = await payment(b)
+      eq(`${name}: ${bps / 100}% of $500, and the rest goes to the worker once`, [p.commission_rate_bps, p.commission_cents, p.worker_sent_cents, (await sentTo(id)).map((t) => [t.amount, t.destination])], [bps, 50000 - share, share, [[share, person.account]]])
+    }))
+  },
+
+  /** Stripe makes the transfer but the answer never arrives. Then every message is repeated. */
+  async lostTransfer() {
+    const customer = await user('Casey Customer'), person = await worker()
+    const b = await booking(customer, person, 10000, 'completed', 'pm_card_visa'), id = (await payment(b)).id
+    const transfers = Object.getPrototypeOf(stripe.transfers), real = transfers.create
+    let tries = 0
+    transfers.create = async function (body, options) { tries++; await real.call(this, body, options); throw new stripe.constructor.errors.StripeConnectionError({ message: 'The connection dropped' }) }
+    try { await settle(customer, b) } finally { transfers.create = real }
+    eq('the answer was lost once', tries, 1)
+    await ignoreOthers(b.intent)
+    await Promise.all([hourly(), settle(customer, b), settle(person, b)])
+    await hourly()
+    eq('the worker is still sent their share only once, and nothing is left to fix', [(await sentTo(id)).map((t) => t.amount), (await state(id)).sent, (await state(id)).attention], [[8200], 8200, null])
+    const before = await state(id)
+    eq('the payment message arriving again is ignored', await hook(b.message), '200 Already processed')
+    eq('even with a new message number', await hook({ ...b.message, id: b.message.id + '_again' }), '200 OK')
+    eq('and changes nothing', [await state(id), (await sentTo(id)).length], [before, 1])
+    eq('the history shows one payment, one release and one transfer', (await q("select event, count(*)::int n from payment_events where payment_id = $1 and event in ('customer_paid','released','sent_to_worker') group by event order by event", [id])).map((x) => [x.event, x.n]),
+      [['customer_paid', 1], ['released', 1], ['sent_to_worker', 1]])
   },
 
   /** Who gets what back when a booking ends early. */

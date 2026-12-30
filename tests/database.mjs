@@ -1,5 +1,5 @@
 // Commission rules, permissions and private information. Uses the throwaway database only, apart from the last few checks.
-import { admin, booking, call, feeFor, openJob, server, check, context, env, eq, hook, main, one, payment, q, refused, rpc, sql, user, visitor } from './lib.mjs'
+import { admin, booking, call, feeFor, openJob, server, check, context, env, eq, hook, main, one, payment, q, refused, rpc, service, sql, user, visitor } from './lib.mjs'
 
 const NEXT = process.env.TEST_TEMPLATE !== 'taskmate_live'
 const tier = (person, rank) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, $2, now(), now(), now() + interval '20 days')
@@ -96,6 +96,38 @@ await main({
     const done = await booking(customer, person, 8000, 'awaiting')
     await refused('cancelling after the work is done', () => rpc(customer, 'cancel_booking', { p_booking: done.id, p_reason_code: 'x' }), /no longer be cancelled/)
     await refused('a worker confirming their own work', () => rpc(person, 'confirm_booking_done', { p_booking: done.id }), /not marked/)
+  },
+
+  /** Even the server cannot release money early or rewrite what happened. */
+  async history() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
+    const early = /cannot be released before the job is confirmed done/
+    const release = (p) => service.from('payments').update({ released_at: new Date().toISOString() }).eq('id', p.id).select('id').then((x) => x.error?.message ?? 'released')
+    for (const upto of ['pending', 'confirmed', 'in_progress', 'awaiting']) check(`the server cannot release a share while the job is "${upto}"`, early.test(await release(await payment(await booking(customer, person, 10000, upto)))))
+    const b = await booking(customer, person, 10000), p = await payment(b)
+    await rpc(boss, 'admin_hold_payout', { p_payment: p.id, p_hold: true, p_note: 'Checking the photos' })
+    check('or while an administrator holds it', early.test(await release(p)))
+    await rpc(boss, 'admin_hold_payout', { p_payment: p.id, p_hold: false, p_note: 'All fine' })
+    eq('confirmed by the customer, it can', await server('svc_release_payment', { p_payment: p.id }), null)
+    check('a release is never undone or repeated', /already released/.test(await release(p)))
+    check('and a received payment stays received', /stays recorded as paid/.test((await service.from('payments').update({ status: 'pending' }).eq('id', p.id)).error?.message))
+    const story = await rpc(boss, 'admin_payment_history', { p_payment: p.id })
+    eq('administrators see every step and who did it', story.map((x) => [x.event, x.by]), [['payment_requested', 'Casey Customer (customer)'], ['customer_paid', 'TaskMate and Stripe, automatically'], ['worker_accepted', 'Wren Worker (worker)'],
+      ['work_started', 'Wren Worker (worker)'], ['worker_marked_done', 'Wren Worker (worker)'], ['customer_authorised_release', 'Casey Customer (customer)'], ['put_on_hold', 'Ada Admin (administrator)'], ['hold_lifted', 'Ada Admin (administrator)'], ['released', 'TaskMate and Stripe, automatically']])
+    const paid = story[1].details
+    eq('with the amounts', [paid.paid_cents, paid.job_cents, paid.booking_fee_cents, paid.commission_cents, paid.worker_share_cents], [11596, 10000, 1596, 1800, 8200])
+    for (const who of [customer, person]) await refused('members cannot read it', () => rpc(who, 'admin_payment_history', { p_payment: p.id }), /dministrator/)
+    for (const [name, who] of [['a customer', customer], ['a worker', person], ['a visitor', visitor]]) eq(`${name} cannot read the table`, (await who.db.from('payment_events').select('*')).error?.code, '42501')
+    for (const [what, change] of [['change', () => service.from('payment_events').update({ event: 'x' }).eq('payment_id', p.id)], ['delete', () => service.from('payment_events').delete().eq('payment_id', p.id)], ['add to', () => service.from('payment_events').insert({ payment_id: p.id, event: 'x' })]]) {
+      eq(`the server cannot ${what} it`, (await change()).error?.code, '42501')
+    }
+    await refused('nor can someone using the database directly', () => q('delete from payment_events where payment_id = $1', [p.id]), /cannot be changed/)
+    const bad = await booking(customer, person, 10000, 'awaiting')
+    await rpc(customer, 'open_dispute', { p_booking: bad.id, p_reason: 'The palings are still broken' })
+    check('a reported problem stops a release', early.test(await release(await payment(bad))))
+    await rpc(boss, 'admin_resolve_dispute', { p_dispute: (await one('select id from disputes where booking_id = $1', [bad.id])).id, p_resolution: 'worker_fault', p_note: 'Not finished' })
+    eq('and the decision is in the history', (await rpc(boss, 'admin_payment_history', { p_payment: (await payment(bad)).id })).slice(-3).map((x) => [x.event, x.by]).filter(([e]) => e !== 'refund_owed').map((x) => x.join(': ')),
+      ['problem_reported: Casey Customer (customer)', 'problem_settled: Ada Admin (administrator)'])
   },
 
   /** Customers' membership, checked by the database at each step. The real Stripe purchase is in membership.mjs. */

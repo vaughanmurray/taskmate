@@ -534,6 +534,20 @@ begin
       where m.user_id = uid and s.product = 'customer_plus' and m.livemode = v_live));
 end $function$;
 
+-- The payment history goes too. The records it describes stay.
+drop trigger track_booking on public.bookings;
+drop trigger track_transfer on public.worker_transfers;
+drop trigger track_payment on public.payments;
+drop trigger guard_payment on public.payments;
+drop function public.admin_payment_history(uuid);
+drop table public.payment_events;
+drop function private.track_booking();
+drop function private.track_transfer();
+drop function private.track_payment();
+drop function private.guard_payment();
+drop function private.note_payment(uuid,text,jsonb);
+drop function private.keep_payment_events();
+
 -- Only after the functions above, because they no longer use these.
 drop function public.admin_confirm_done(uuid,text);
 drop function public.admin_hold_payout(uuid,boolean,text);
