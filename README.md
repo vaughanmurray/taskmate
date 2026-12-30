@@ -15,7 +15,7 @@ A Queensland local job marketplace. Customers post jobs for free, workers quote,
 The whole database can be rebuilt from this repository. `docs/database.md` explains that, backups, rollback and the tests.
 
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/baseline/` and `supabase/migrations/`.
-`supabase/needs-approval/` holds changes that have not been run. Each file says what it does and how to undo it.
+`supabase/needs-approval/` holds `6_pay_first.sql`, which has not been run and which this website needs, and `2_and_3_together.sql`, which has. Each file says what it does. `undo/` has the reverse of each change.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 

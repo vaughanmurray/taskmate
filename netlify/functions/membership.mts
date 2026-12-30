@@ -21,7 +21,7 @@ export default endpoint(async (req, context) => {
   const db = database()
   const { stripe, livemode } = stripeClient()
   const { action } = context.params
-  // Anyone who is being charged can stop it, even if their account is suspended or no longer has worker access.
+  // Anyone who is being charged can stop it, even if their account is suspended or no longer has the right access.
   const ask = (await req.json().catch(() => ({}))) as { product?: Product | 'professional_gold'; interval?: Interval }
   // Pages that were open before this version call the worker membership by its Stripe name, or do not say.
   const which = !ask.product || ask.product === 'professional_gold' ? 'worker_gold' : ask.product
