@@ -11,7 +11,9 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 | `supabase/applied/` | Two changes run by hand on 24 December 2026, and how to undo them. |
 | `supabase/needs-approval/` | Changes that are written and tested but **not run**. `undo/` has the reverse of each one. |
 
-`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. Three changes have gone live since (`payment_safety`, `gold_membership_protection` and `fixed_booking_fees_and_customer_plus`). Their functions and permissions were compared too. `backup_20261229` is a copy of every table from before the last two. It holds personal details, so delete it once launch is settled.
+`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
+
+The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. It holds personal details and nobody can reach it from the website. Delete it once launch is settled.
 
 ## Rebuilding after a disaster
 
@@ -35,24 +37,31 @@ supabase db dump --db-url "CONNECTION_STRING" -f data.sql --use-copy --data-only
 - These files hold customers' personal details. Keep them somewhere private and **never add them to this repository, which is public**.
 - They do not include photos or documents. Download those from Supabase > Storage.
 
-## Running a waiting change
+### Backups of 29 and 30 December 2026
 
-Two changes are waiting: 2 and 3. `2_and_3_together.sql` is both in one, with a check that it is the right project. Run that one, or 2 and then 3. Never run 3 before 2: photo uploads would stop working.
+Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2026-12-30T0356.zip`, was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
 
-The update 5 that was made on 30 December 2026 is not the one from the lost file `taskmate-updates-2-to-5.sql`. If that file turns up, do not run its update 5.
+```
+netlify blobs:list database-backups
+netlify blobs:get database-backups NAME.zip --output NAME.zip
+```
 
-1. Make a backup (above).
-2. Supabase > SQL Editor > paste the whole file > Run. Each file runs as one step: if any line fails, nothing changes.
-3. Open the website, log in, open Admin > Overview, and open one worker document.
-4. If anything is wrong, run the matching file in `undo/`. None of these changes touch records, so undoing loses nothing.
-5. Delete `2_and_3_together.sql`. Move the file you ran to `supabase/migrations/` with the date in front, so the repository matches the live database.
+## The waiting change
 
-The website works before and after each file, so they can be run before or after the website is published.
+One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **Run it before publishing the website that goes with it.** The website from before it keeps working after it, so there is no rush between the two steps. If the new website is published first, nothing breaks and nobody is charged, but quotes cannot be booked until the file has been run.
+
+1. Supabase > SQL Editor > paste the whole file > Run. It is one step: if any line fails, nothing changes. It says DONE at the end. If it says ALREADY DONE, it was run before.
+2. Open the website, log in, and open Admin > Overview.
+3. Move the file to `supabase/migrations/` with the date in front, so the repository matches the live database.
+
+`2_and_3_together.sql` is still in the folder but has already been run. It only answers ALREADY DONE, so it can be deleted.
+
+The original updates 2 and 3 went live together as `permissions_and_photo_limits`, and update 4 as `gold_membership_protection`. The original update 5 was never run. Its fees and Customer Plus went live as `fixed_booking_fees_and_customer_plus`, and the rest is now in `6_pay_first.sql`. Do not run `taskmate-updates-2-to-5.sql` if you still have it.
 
 ## Rollback
 
-- **Website:** publish the previous deploy in Netlify. The older website works with the updated database.
-- **Database:** run the matching `undo/` file, newest first. This was tested for 1 to 4: the database was identical to how it started. The undo file for 5 only puts the 3% fee back. Customer Plus stays, because people may have paid for it.
+- **Website:** publish the previous deploy in Netlify. The older website works with the updated database, but once live payments have opened with the new one, customers cannot book with it.
+- **Database:** run the matching `undo/` file, newest first. This was tested on a restored copy of the live records for 6 and for 2 and 3: the functions, columns, constraints, indexes, access rules, permissions and records were identical to before. `undo/6_pay_first_undo.sql` refuses once someone has paid the new way. The undo file for 5 only puts the 3% fee back, because people may have paid for Customer Plus.
 - **Records:** restore from the backup. Only do this if records were damaged, because anything newer than the backup is lost. Compare with Stripe afterwards; the hourly check records payments from the last 7 days again on its own.
 
 ## Tests
@@ -64,10 +73,10 @@ You need Node 22 or later, a local Postgres 17 where the `postgres` user can con
 ```
 npm install && cd tests && npm install && npx playwright install chromium
 STRIPE_TEST_KEY=sk_test_… TEST_POSTGRES=postgres://postgres@127.0.0.1:54321/ POSTGREST=/path/to/postgrest node run.mjs
-node run.mjs --before-approval     # the database without the waiting changes
 node run.mjs jobs:refunds          # one scenario
-node run.mjs database plus          # needs no real Stripe key: any text starting with sk_test_ will do
+node run.mjs database plus screens:plusPages   # needs no real Stripe key: any text starting with sk_test_ will do
+node preview.mjs                   # sample previews only. Needs no database or Stripe key
 ```
 
-Everything takes about three minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried.
-The payout tests need at least one finished test worker account in the Stripe sandbox with the metadata `taskmate_test: 1`.
+The website and these tests need the waiting change. Everything takes about three minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried. If only `jobs:refundRefusedByBank` fails, Stripe’s test card did not refuse the refund that day, as happened on 30 December 2026. `jobs:refundRefusedActedOut` checks the same handling without relying on it.
+The payout tests need at least one finished test worker account in the Stripe sandbox with the metadata `taskmate_test: 1`. They also use up the sandbox's available balance. If a test says the worker’s share could not be sent, pay the sandbox with the test card `4000000000000077` and run it again.

@@ -1,5 +1,5 @@
-// Professional Gold: buying, renewing, failing, cancelling, refunds, chargebacks and suspension, in Stripe test mode.
-import { admin, atEnd, call, check, deliver, eq, hook, hourly, ignoreOthers, main, messages, one, q, rpc, sleep, stripe, user } from './lib.mjs'
+// Worker Gold and Customer Plus: buying, renewing, failing, cancelling, refunds, chargebacks and suspension, in Stripe test mode.
+import { admin, atEnd, booking, call, check, deliver, eq, hook, hourly, ignoreOthers, main, messages, one, openJob, payment, q, rpc, sleep, stripe, user, worker } from './lib.mjs'
 import { closeBrowser, payCheckout } from './checkout.mjs'
 
 const TYPES = ['customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'invoice.paid', 'invoice.payment_failed', 'charge.refunded']
@@ -9,8 +9,10 @@ const days = (date) => Math.round((new Date(date) - Date.now()) / 864e5)
 const intentOf = async (u) => (await one('select stripe_payment_intent_id as id from membership_payments where user_id = $1 order by created_at limit 1', [u.id])).id
 const NONE = [1800, false], GOLD = [1400, true]
 
+const PLUS = { product: 'customer_plus' }, plus = (u) => rpc(u, 'customer_plus')
+
 /** A member with a real Stripe test subscription. With a clock, Stripe can be moved forward in time. */
-async function member(name, { clock = false, method = 'pm_card_visa', record = true, every = 'month' } = {}) {
+async function member(name, { clock = false, method = 'pm_card_visa', record = true, every = 'month', product = 'worker_gold' } = {}) {
   const u = await user(name)
   const time = clock ? await stripe.testHelpers.testClocks.create({ frozen_time: Math.floor(Date.now() / 1000) }) : null
   if (time) atEnd(() => stripe.testHelpers.testClocks.del(time.id))
@@ -21,8 +23,9 @@ async function member(name, { clock = false, method = 'pm_card_visa', record = t
     await stripe.customers.update(customer.id, { invoice_settings: { default_payment_method: card.id } })
   }
   await setCard(method)
-  const price = (await stripe.prices.list({ lookup_keys: [`taskmate_professional_gold_${every}`] })).data[0].id
-  const sub = await stripe.subscriptions.create({ customer: customer.id, items: [{ price }], metadata: { taskmate: 'professional_gold', user_id: u.id } })
+  const { findOrCreatePrice, PRODUCTS } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/membership.mts`)
+  const price = await findOrCreatePrice(stripe, product, every)
+  const sub = await stripe.subscriptions.create({ customer: customer.id, items: [{ price }], metadata: { taskmate: PRODUCTS[product].tag, user_id: u.id } })
   if (!time) atEnd(() => stripe.subscriptions.cancel(sub.id).catch(() => {}))
   if (record) await deliver(sub.id, ['customer.subscription.created', 'invoice.paid'], 2)
   const advance = async (to) => {
@@ -59,6 +62,90 @@ await main({
     eq('benefits stay until the paid time ends', [...await rate(u), (await saved(u)).ending], [...GOLD, true])
     eq('changing their mind', [(await call('membership', u, {}, 'resume')).cancelAtPeriodEnd, (await saved(u)).ending], [false, false])
     check('the card page opens', /^https:\/\/billing\.stripe\.com\//.test((await call('membership', u, {}, 'card')).url ?? ''))
+  },
+
+  /** The whole Customer Plus purchase on Stripe's own page, then a booking with no fee. */
+  async buyPlus() {
+    atEnd(closeBrowser)
+    const u = await user('Polly Plusmember', 'customer'), person = await worker()
+    eq('before: no membership', (await plus(u)).active, false)
+    eq('only the yearly plan exists', (await call('membership', u, { ...PLUS, interval: 'month' }, 'checkout')).http, 400)
+    eq('a made-up membership is refused', (await call('membership', u, { product: 'free_everything', interval: 'year' }, 'checkout')).http, 400)
+    eq('a customer cannot buy the worker membership', (await call('membership', u, { interval: 'month' }, 'checkout')).http, 403)
+    const page = await payCheckout((await call('membership', u, { ...PLUS, interval: 'year' }, 'checkout')).url)
+    check('checkout shows $80 a year', /80\.00/.test(page.text) && /year/i.test(page.text) && /Customer Plus/.test(page.text), page.text.slice(0, 300))
+    await call('membership', u, PLUS, 'confirm')
+    let s = await plus(u)
+    eq('active for a year, $80 recorded, renewing', [s.active, s.subscription.status, days(s.subscription.paid_until) >= 364, s.payments.map((p) => [p.amount_cents, p.status]), s.subscription.cancel_at_period_end], [true, 'active', true, [[8000, 'paid']], false])
+    const sub = await stripe.subscriptions.retrieve((await saved(u)).id)
+    eq('Stripe has one yearly plan at $80 AUD', [sub.items.data[0].price.unit_amount, sub.items.data[0].price.currency, sub.items.data[0].price.recurring.interval, sub.cancel_at_period_end], [8000, 'aud', 'year', false])
+    eq('a second one is refused', (await call('membership', u, { ...PLUS, interval: 'year' }, 'checkout')).http, 409)
+    await deliver(sub.id, TYPES, 2)
+    eq('the webhook afterwards adds nothing', (await plus(u)).payments.length, 1)
+
+    const b = await booking(u, person, 30000, 'pending', 'pm_card_visa'), p = await payment(b)
+    eq('a $300 job costs exactly $300', [(await stripe.paymentIntents.retrieve(b.intent)).amount_received, p.booking_fee_cents, (await plus(u)).saved_cents], [30000, 0, 4796])
+    eq('cancelling keeps the time that is paid for', [(await call('membership', u, PLUS, 'cancel')).cancelAtPeriodEnd, (await plus(u)).active, (await plus(u)).subscription.cancel_at_period_end], [true, true, true])
+    eq('and can be changed back', [(await call('membership', u, PLUS, 'resume')).cancelAtPeriodEnd, (await plus(u)).subscription.cancel_at_period_end], [false, false])
+    check('the card page opens', /^https:\/\/billing\.stripe\.com\//.test((await call('membership', u, PLUS, 'card')).url ?? ''))
+  },
+
+  async plusRenewals() {
+    const { u, sub, setCard, advance, end } = await member('Penny Plusrenewal', { clock: true, every: 'year', product: 'customer_plus' })
+    const first = (await saved(u)).until
+    await advance(end + 7200)
+    await deliver(sub.id, TYPES, 5)
+    const second = (await saved(u)).until
+    eq('it renews by itself for $80', (await plus(u)).payments.map((p) => [p.amount_cents, p.status]), [[8000, 'paid'], [8000, 'paid']])
+    check('and moves the paid date forward a year', days(second) - days(first) >= 364, [first, second])
+    await setCard('pm_card_chargeCustomerFail')
+    await advance((await stripe.subscriptions.retrieve(sub.id)).items.data[0].current_period_end + 7200)
+    await deliver(sub.id, ['invoice.payment_failed', 'customer.subscription.updated'], 3)
+    // The database cannot move forward with Stripe's clock, so the paid date is moved back instead.
+    await q("update professional_subscriptions set paid_until = now() - interval '4 days'")
+    const s = await plus(u)
+    eq('a failed renewal: overdue, no longer fee-free, and the reason is shown', [s.subscription.status, s.active, Boolean(s.payments.find((p) => p.status === 'failed')?.failure_reason)], ['past_due', false, true])
+    const person = await worker()
+    eq('so the next booking has the normal fee', (await payment(await booking(u, person, 10000, 'pending'))).booking_fee_cents, 1596)
+    eq('cancelling an overdue membership ends it now', [(await call('membership', u, PLUS, 'cancel')).ended, (await stripe.subscriptions.retrieve(sub.id)).status], [true, 'canceled'])
+  },
+
+  /** The two memberships on one account never touch each other, and a refund ends only the one that was refunded. */
+  async bothMemberships() {
+    const { u, sub } = await member('Bea Bothmember', { every: 'year', product: 'customer_plus' })
+    eq('Customer Plus alone leaves the worker on 18%', [...await rate(u), (await plus(u)).active], [...NONE, true])
+    const gold = await call('membership', u, { interval: 'month' }, 'checkout')
+    check('the Gold checkout still opens', gold.url, gold)
+    await call('membership', u, {}, 'cancel').then((r) => eq('cancelling Gold does not touch Customer Plus', [r.http, 'none'], [404, 'none']))
+    eq('Customer Plus is still active and renewing', [(await plus(u)).active, (await stripe.subscriptions.retrieve(sub.id)).cancel_at_period_end], [true, false])
+    const card = (await stripe.customers.retrieve(sub.customer)).invoice_settings.default_payment_method
+    const price = (await stripe.prices.list({ lookup_keys: ['taskmate_professional_gold_month'] })).data[0].id
+    const goldSub = await stripe.subscriptions.create({ customer: sub.customer, default_payment_method: card, items: [{ price }], metadata: { taskmate: 'professional_gold', user_id: u.id } })
+    atEnd(() => stripe.subscriptions.cancel(goldSub.id).catch(() => {}))
+    await deliver(goldSub.id, ['customer.subscription.created', 'invoice.paid'], 2)
+    eq('with both: 14% as a worker, no fees as a customer', [...await rate(u), (await plus(u)).active], [...GOLD, true])
+    await stripe.refunds.create({ payment_intent: await intentOf(u) })
+    await deliver(await intentOf(u), ['charge.refunded'])
+    eq('refunding Customer Plus in full ends it, and Gold carries on', [(await plus(u)).active, (await stripe.subscriptions.retrieve(sub.id)).status, ...await rate(u)], [false, 'canceled', ...GOLD])
+    const boss = await admin(), o = await rpc(boss, 'admin_overview')
+    eq('Admin counts them separately', [o.plus_members, o.plus_revenue_cents], [0, 0])
+  },
+
+  /** The membership is checked when the customer presses Pay, not when they opened the page. */
+  async plusAtCheckout() {
+    const { u } = await member('Pia Plustiming', { every: 'year', product: 'customer_plus' }), person = await worker()
+    const b = await booking(u, person, 10000, 'unpaid')
+    const pay = (totalCents) => call('pay-job', u, { bookingId: b.id, totalCents }), id = (url) => url.match(/cs_test_\w+/)[0], look = (url) => stripe.checkout.sessions.retrieve(id(url))
+    const free = await pay(10000)
+    eq('a member’s checkout is the job price only', (await look(free.url)).amount_total, 10000)
+    await q("update professional_subscriptions set paid_until = now() - interval '5 days', status = 'past_due'")
+    const stale = await pay(10000)
+    eq('the membership ended: the old total is refused and its checkout closed', [stale.http, (await look(free.url)).status, (await payment(b)).booking_fee_cents], [409, 'expired', 1596])
+    const full = await pay(11596)
+    eq('the new checkout includes the fee', (await look(full.url)).amount_total, 11596)
+    await q("update professional_subscriptions set paid_until = now() + interval '5 days', status = 'active'")
+    eq('joining before paying removes it', [(await pay(11596)).http, (await look((await pay(10000)).url)).amount_total, (await look(full.url)).status], [409, 10000, 'expired'])
+    await call('membership', u, PLUS, 'cancel')
   },
 
   async buyYearly() {
