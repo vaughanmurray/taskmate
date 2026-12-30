@@ -53,7 +53,9 @@ One email address and password covers hiring and working. The switch at the top 
 - **Dropping a tier:** a worker who falls below their tier has a 30-day grace period. When it ends they move to the tier their results match, unless they have recovered.
 - **TaskMate Professional – Gold:** $179 a month or $1,790 a year. The lowest rate that applies is used. Rates are never added.
 - **Gold protection:** a paid member can earn Platinum (11.9%). If they lose it, they pay 14%, never 18%, while the membership is paid. `worker_tiers.tier_rank` always holds the free tier, so nothing is left over when a membership ends.
-- **Booking fee:** customers pay the job price plus 3%, minimum $2. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays. The numbers are in `platform_settings` and fixed on each booking when the quote is accepted.
+- **Booking fee:** customers pay the job price plus a fixed fee: $7.96 under $50, $11.96 from $50, $15.96 from $100, $23.96 from $150, $31.96 from $200, $39.96 from $250 and $47.96 from $300. It is a fee for using TaskMate, never a card surcharge, so it must not depend on how someone pays. It is fixed on each booking when the quote is accepted.
+- **Switching the fixed fees:** `platform_settings.fixed_booking_fees` is empty (not switched on yet, so 3% with a $2 minimum), true (on) or false (off on purpose). `check-payments` switches it on once, within an hour of this version being published. The website reads the fees from the database, but `public/terms.html` has its own copy, so change both together.
+- **TaskMate Customer Plus:** $80 a year, for customers. New bookings have no booking fee while it is paid. It never changes a worker's commission, and Gold never removes a booking fee. `professional_subscriptions.product` says which membership a row is.
 - **Lowest job price:** $20 (`min_job_cents`). Below about $12 a job can cost more in Stripe fees than TaskMate earns.
 - **GST:** off by default. Turn it on in Admin > Settings once registered. It is recorded separately from commission, and as already included in the booking fee.
 
@@ -70,7 +72,7 @@ One email address and password covers hiring and working. The switch at the top 
 8. If moving money fails, the reason shows in Admin > Job payments and it is tried again every hour.
 9. A refund is only called sent once Stripe confirms it. Pressing it twice sends one refund. A failed attempt can be tried again, except on a card whose bank refused a refund: Stripe blocks that card, so pay the customer another way and press "Paid another way".
 
-## When a Gold membership ends
+## When a membership ends
 
 - Cancelling keeps the paid time and stops the next charge. If a payment is overdue it ends straight away, because Stripe would otherwise keep trying the card.
 - A full refund or a lost chargeback ends the membership in Stripe and its benefits. A message that arrives late cannot bring it back.

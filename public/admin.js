@@ -19,7 +19,8 @@ const MEMBERSHIP = {active:['Active','green'], trialing:['Active','green'], past
  paused:['Paused','grey'], incomplete:['First payment not finished','grey'], incomplete_expired:['First payment never finished','grey'], canceled:['Ended','grey']};
 const ENDED = ['canceled', 'incomplete_expired'], OVERDUE = ['past_due', 'unpaid', 'paused', 'incomplete'];
 const membershipTag = m => tag(...(MEMBERSHIP[m.status] ?? [words(m.status), 'grey']));
-const plan = m => m.plan_interval === 'year' ? 'Annual' : 'Monthly';
+const isPlus = m => m.product === 'customer_plus';
+const plan = m => isPlus(m) ? 'Customer Plus, annual' : 'Gold, ' + (m.plan_interval === 'year' ? 'annual' : 'monthly');
 const nextStep = m => ENDED.includes(m.status) ? `Ended ${day(m.canceled_at)}` : OVERDUE.includes(m.status) ? 'Stripe may still charge the card' : m.cancel_at_period_end ? `Ends ${day(m.current_period_end)}, will not be charged again` : `Renews ${day(m.current_period_end)}`;
 const SUSPENDED = tag('Account suspended', 'red');
 const mode = row => row.livemode === false ? ' ' + tag('Test', 'grey') : '';
@@ -37,7 +38,7 @@ const LISTS = {
   ['Name', r => `${esc(r.display_name)}<div class="meta">${esc(r.email)}</div>`], ['Type', r => ({customer:'Customer',worker:'Worker',both:'Customer and worker'})[r.role]],
   ['Phone', r => esc(r.phone || '–')], ['Suburb', r => esc(r.suburb || '–')], ['Joined', r => day(r.created_at)],
   ['Status', r => r.suspended_at ? tag('Suspended', 'red') : r.confirmed ? tag('Active', 'green') : tag('Email not confirmed', 'grey')],
-  ['Gold membership', r => r.membership ? `${membershipTag(r.membership)}<div class="meta">${plan(r.membership)}. ${nextStep(r.membership)}</div>${mode(r.membership)}` : 'None'],
+  ['Memberships', r => r.memberships.map(m => `<div>${membershipTag(m)}<div class="meta">${plan(m)}. ${nextStep(m)}</div>${mode(m)}</div>`).join('') || 'None'],
   ['', r => button('askSuspend', r.suspended_at ? 'Restore' : 'Suspend', r, r.suspended_at ? 'secondary' : 'danger', `data-on="${r.suspended_at ? '' : '1'}" data-name="${esc(r.display_name)}"`)]
  ],
  workers:[
@@ -109,7 +110,7 @@ async function overview(view) {
   <h2>Job payments after costs</h2><div class="grid4">${stat('Commission and booking fees', money(m.commission_cents + m.booking_fee_cents), `${money(m.commission_cents)} commission, ${money(m.booking_fee_cents)} booking fees`)}${stat('Stripe card and dispute fees', money(m.stripe_fee_cents), 'Exact, from Stripe')}${stat('Worker payout costs', money(m.payout_cost_cents), 'Estimate. Stripe bills this monthly.')}${stat('What TaskMate keeps', money(m.net_cents), m.owed_back_cents ? `After ${money(m.owed_back_cents)} workers still owe back` : 'Before tax. Memberships are separate.')}</div>
   ${m.needs_attention ? `<div class="error">${m.needs_attention} job payment${m.needs_attention === 1 ? ' needs' : 's need'} your attention. Open Job payments to see why.</div>` : ''}
   <h2>Jobs</h2><div class="grid4">${stat('Open', o.open_jobs)}${stat('Completed', o.completed_jobs)}${stat('Cancelled', o.cancelled_jobs)}${stat('Open disputes', o.open_disputes)}</div>
-  <h2>Memberships</h2><div class="grid3">${stat('Renewals due', o.renewals_due_30d, 'Next 30 days')}${stat('Renewals paid', o.renewals_paid_30d, 'Last 30 days')}${stat('Cancellations', o.membership_cancellations, 'Ended or not renewing')}</div>
+  <h2>Memberships</h2><div class="grid4">${stat('Customer Plus', o.plus_members ?? 0, 'Active members')}${stat('Renewals due', o.renewals_due_30d, 'Next 30 days')}${stat('Renewals paid', o.renewals_paid_30d, 'Last 30 days')}${stat('Cancellations', o.membership_cancellations, 'Ended or not renewing')}</div>
   <h2>Achievement tiers</h2><div class="grid4">${o.tiers.map(t => stat(esc(t.name), t.workers, `${percent(t.commission_bps)} commission`)).join('')}</div>`;
 }
 
@@ -118,6 +119,7 @@ async function settings(view) {
  view.innerHTML = `<div class="panel"><h2>GST</h2><p>Commission percentages do not include GST. When this is on, GST is added on top of the commission for jobs completed from then on, and is recorded as already included in the booking fee. Turn it on only once TaskMate is registered for GST.</p>
    <form data-form="gst"><label class="check"><input type="checkbox" name="enabled" ${s.gst_enabled ? 'checked' : ''}> TaskMate is registered for GST</label><br>
    <label for="gstrate">GST rate (%)</label><input id="gstrate" name="rate" type="number" min="0" max="30" step="0.1" required value="${s.gst_rate_bps / 100}" style="max-width:140px">${formEnd('Save')}</form></div>
+  <div class="panel"><h2>Customer booking fees</h2>${s.fixed_booking_fees ? `<ul>${s.booking_fees.map(f => `<li>Jobs from ${money(f.min_cents)}: ${money(f.fee_cents)}</li>`).join('')}</ul><p class="muted">Customer Plus members pay no booking fee.</p>` : `<p>${percent(s.booking_fee_bps)} of the job price, minimum ${money(s.booking_fee_min_cents)}. ${s.fixed_booking_fees === null ? 'The new fixed fees switch on by themselves within an hour of this website being published.' : 'The fixed fees are switched off.'}</p>`}</div>
   <div class="panel"><h2>Stripe</h2><div id="stripe"><p class="muted">Checking Stripe…</p></div></div>`;
  let html;
  try {
@@ -159,7 +161,7 @@ async function drawList(page) {
   page === 'accounts' ? find('memberships') : page === 'memberships' ? find('accounts') : []]);
  if (page === 'accounts') for (const row of rows) {
   const theirs = others.filter(m => m.user_id === row.id); // Newest first.
-  row.membership = theirs.find(m => !ENDED.includes(m.status)) ?? theirs[0];
+  row.memberships = [theirs.filter(isPlus), theirs.filter(m => !isPlus(m))].map(list => list.find(m => !ENDED.includes(m.status)) ?? list[0]).filter(Boolean);
  }
  if (page === 'memberships') for (const row of rows) row.suspended = Boolean(others.find(a => a.id === row.user_id)?.suspended_at);
  rowsShown = rows;
@@ -176,7 +178,7 @@ const done = async text => { closeModal(); await draw(); say(text); };
 
 listen({
  closeModal,
- askSuspend: d => openModal(`<h2>${d.on ? 'Suspend' : 'Restore'} ${esc(d.name)}</h2><p>${d.on ? 'They cannot post, quote, book or buy while suspended. Nothing is deleted. If they pay for Professional Gold, it stops renewing so their card is not charged again.' : 'They can use TaskMate again. A Professional Gold membership that was stopped stays stopped unless they turn it back on.'}</p>${form('suspend', d.id, '', d.on ? 'Suspend account' : 'Restore account', on(d))}`),
+ askSuspend: d => openModal(`<h2>${d.on ? 'Suspend' : 'Restore'} ${esc(d.name)}</h2><p>${d.on ? 'They cannot post, quote, book or buy while suspended. Nothing is deleted. If they pay for a membership, it stops renewing so their card is not charged again.' : 'They can use TaskMate again. A membership that was stopped stays stopped unless they turn it back on.'}</p>${form('suspend', d.id, '', d.on ? 'Suspend account' : 'Restore account', on(d))}`),
  askResolve: d => openModal(`<h2>Resolve dispute</h2>${form('resolve', d.id, `<label for="how">Decision</label><select id="how" name="how"><option value="completed">The job was completed. The customer pays.</option><option value="worker_fault">The worker is at fault. Counts against them.</option><option value="excluded">No one is at fault. Cancel without counting it.</option></select>${d.paid ? `<label for="money">The customer has already paid. Refund them?</label><select id="money" name="money" required><option value="">Choose…</option><option value="job">Yes, whatever is left of the ${money(d.job)} job price</option><option value="all">Yes, the job price and the booking fee</option><option value="none">No refund</option></select><p class="muted">The refund is sent first. If Stripe does not accept it, the dispute stays open so you can try again. For a part refund, choose “No refund” and use Job payments.</p>` : '<p class="muted">The customer has not paid for this job.</p>'}`, 'Resolve', `<input type="hidden" name="booking" value="${esc(d.booking)}">`)}`),
  askOutcome: d => openModal(`<h2>Change how this counts</h2>${form('outcome', d.id, `<label for="how">Completion rate</label><select id="how" name="how"><option value="excluded"${d.outcome === 'excluded' ? ' selected' : ''}>Not counted</option><option value="worker_fault"${d.outcome === 'worker_fault' ? ' selected' : ''}>Counts against the worker</option></select>`, 'Save')}`),
  askFraud: d => openModal(`<h2>${d.on ? 'Flag as fraud' : 'Clear fraud flag'}</h2><p>${d.on ? 'This payment stops counting towards the worker’s tier straight away, with no grace period.' : 'This payment counts towards the worker’s tier again.'}</p>${form('fraud', d.id, '', 'Save', on(d))}`),
@@ -204,7 +206,7 @@ listen({
   let stopped;
   try { ({stopped} = await api('admin/payments/stop-renewals', {userId:f.id})); }
   catch (error) { await done(''); return say(`The account is suspended, but we could not check with Stripe that their membership is stopped: ${error.message} TaskMate tries again every hour. Check under Memberships.`, 'error'); }
-  await done(stopped ? 'Account suspended. Stripe confirmed that their Professional Gold membership will not be charged again.' : 'Account suspended. They have no membership that could be charged.');
+  await done(stopped ? 'Account suspended. Stripe confirmed that they will not be charged for a membership again.' : 'Account suspended. They have no membership that could be charged.');
  },
  resolve: async f => {
   const back = f.money && f.money !== 'none' ? await api('admin/payments/refund-job', {bookingId:f.booking, includeBookingFee:f.money === 'all'}) : null;

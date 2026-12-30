@@ -237,6 +237,7 @@ fieldset .meta { margin:0 0 12px; }
 }
 
 /* Price summary */
+.fees { max-width:420px; }
 .sum { margin:14px 0;border:1px solid var(--line);border-radius:12px;padding:6px 14px; }
 .sum > div { display:flex;justify-content:space-between;gap:12px;padding:8px 0; }
 .sum dd { margin:0;font-variant-numeric:tabular-nums;white-space:nowrap; }

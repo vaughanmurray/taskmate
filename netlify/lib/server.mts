@@ -92,6 +92,12 @@ export async function requireWorker(req: Request, db: SupabaseClient) {
   return found
 }
 
+export async function requireCustomer(req: Request, db: SupabaseClient) {
+  const found = await requireUser(req, db)
+  if (!['customer', 'both'].includes(found.profile.role)) throw new HttpError(403, 'Activate customer access on your account first.')
+  return found
+}
+
 export async function requireAdmin(req: Request, db: SupabaseClient) {
   const found = await requireUser(req, db)
   const admin = await run(db.from('admin_users').select('user_id').eq('user_id', found.user.id).maybeSingle())

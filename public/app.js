@@ -6,13 +6,24 @@ const NAME_NOTE = 'Your full name is private. Other people see only your first n
 const STATES = ['QLD','NSW','VIC','SA','WA','TAS','NT','ACT'];
 const MAX_PHOTOS = 6;
 // The date at the top of /terms. Change both together.
-const TERMS_VERSION = '2026-12-28';
+const TERMS_VERSION = '2026-12-30';
 
 // The booking fee and lowest job price come from the database, so this page never has its own copy of the numbers.
 let pricing = null;
-const loadPricing = async () => pricing ??= await rpc('pricing');
-const bookingFee = cents => Math.max(pricing.booking_fee_min_cents, Math.round(cents * pricing.booking_fee_bps / 10000));
-const feeRule = () => `${percent(pricing.booking_fee_bps)} of the job price, minimum ${money(pricing.booking_fee_min_cents)}`;
+// Whether this customer has Customer Plus. It only changes the estimates shown here. The database decides the real fee.
+let hasPlus = null;
+async function loadPricing() {
+ [pricing, hasPlus] = await Promise.all([pricing ?? rpc('pricing'),
+  hasPlus ?? (user && isCustomer() ? rpc('customer_plus').then(p => p.active, error => { console.error(error); return null; }) : null)]);
+}
+// "fees" is a list of fixed fees, dearest job last. It is empty until they are switched on. Until then the fee is a percentage.
+const bookingFee = cents => hasPlus ? 0 : pricing.fees ? pricing.fees.findLast(f => f.min_cents <= cents).fee_cents
+ : Math.max(pricing.booking_fee_min_cents, Math.round(cents * pricing.booking_fee_bps / 10000));
+const feeRule = () => pricing.fees ? `${money(pricing.fees[0].fee_cents)} to ${money(pricing.fees.at(-1).fee_cents)}, depending on the job price`
+ : `${percent(pricing.booking_fee_bps)} of the job price, minimum ${money(pricing.booking_fee_min_cents)}`;
+const feeTable = () => pricing.fees ? `<div class="tablewrap"><table class="fees"><thead><tr><th>Job price</th><th class="num">Booking fee</th></tr></thead><tbody>${
+ pricing.fees.map((f, i, all) => `<tr><td>${!i ? `Under ${money(all[1].min_cents)}` : i === all.length - 1 ? `${money(f.min_cents)} or more` : `${money(f.min_cents)} to ${money(all[i + 1].min_cents - 1)}`}</td><td class="num">${money(f.fee_cents)}</td></tr>`).join('')}</tbody></table></div>`
+ : `<p>The booking fee is ${feeRule()}.</p>`;
 /** The job price, booking fee and total, always shown together. */
 const priceLines = (job, fee) => `<dl class="sum"><div><dt>Job price</dt><dd>${money(job)}</dd></div>
  ${fee ? `<div><dt>TaskMate booking fee</dt><dd>${money(fee)}</dd></div>` : ''}
@@ -34,7 +45,7 @@ const DASHBOARDS = {
  worker:{home:'dashboard', name:'Worker Dashboard', on:isWorker, access:'worker access',
   gains:['Create a professional worker profile','Browse jobs and send quotes','Manage your bookings and get paid','Start at Bronze and earn lower commission for free']}
 };
-const PAGE_DASHBOARD = {customer:'customer', post:'customer', jobs:'customer', workers:'customer',
+const PAGE_DASHBOARD = {customer:'customer', post:'customer', jobs:'customer', workers:'customer', plus:'customer',
  dashboard:'worker', browse:'worker', quotes:'worker', membership:'worker'};
 let mode = 'customer';
 const home = () => DASHBOARDS[mode].home;
@@ -129,7 +140,7 @@ function showAuth(screen, start) {
 }
 
 async function loadAccount() {
- user = null; profile = null; isAdmin = false;
+ user = null; profile = null; isAdmin = false; hasPlus = null;
  if (!db) return;
  const {data} = await db.auth.getSession();
  if (!data.session) return;
@@ -153,13 +164,12 @@ async function loadAccount() {
 // ---------------------------------------------------------------- page frame
 /** All a suspended member can do is see and stop what they are being charged for. */
 async function suspendedPage(view) {
- const rows = await ok(db.from('professional_subscriptions').select('status, plan_interval, paid_until, current_period_end, cancel_at_period_end').eq('user_id', user.id).order('created_at', {ascending:false}));
- const s = rows.find(x => CHARGING.includes(x.status));
+ const rows = await ok(db.from('professional_subscriptions').select('product, status, plan_interval, paid_until, current_period_end, cancel_at_period_end').eq('user_id', user.id).order('created_at', {ascending:false}));
  view.innerHTML = `<div class="panel"><h2>Your account is suspended</h2><p>You cannot post, quote, book or buy at the moment. Nothing has been deleted. Please <a href="/contact">contact TaskMate support</a>.</p></div>
-  ${s ? `<div class="panel"><h2>Your Professional Gold membership</h2>${s.cancel_at_period_end
+  ${rows.filter(x => CHARGING.includes(x.status)).map(s => `<div class="panel"><h2>Your ${s.product === 'customer_plus' ? 'Customer Plus' : 'Professional Gold'} membership</h2>${s.cancel_at_period_end
    ? `<div class="notice">Your ${s.plan_interval === 'year' ? 'annual' : 'monthly'} membership ends on ${day(s.paid_until ?? s.current_period_end)}. You will not be charged again.</div>`
    : `<div class="warn">${OVERDUE.includes(s.status) ? 'Your last payment did not go through, and Stripe may try your card again.' : `Your ${s.plan_interval === 'year' ? 'annual' : 'monthly'} membership is set to renew on ${day(s.current_period_end)}.`} You can cancel it here.</div>
-    <button class="btn danger" data-action="askCancelMembership" data-now="${OVERDUE.includes(s.status) ? '1' : ''}">Cancel membership</button>`}</div>` : ''}`;
+    <button class="btn danger" data-action="askCancelMembership" data-product="${s.product === 'customer_plus' ? 'customer_plus' : 'professional_gold'}" data-now="${OVERDUE.includes(s.status) ? '1' : ''}">Cancel membership</button>`}</div>`).join('')}`;
 }
 
 function drawFrame(page) {
@@ -174,8 +184,8 @@ function drawFrame(page) {
  $('switch').innerHTML = Object.entries(DASHBOARDS).map(([id, d]) =>
   `<a href="#${d.home}"${id === mode ? ' aria-current="true"' : ''}>${d.name}</a>`).join('');
  const bookings = ['bookings/' + mode, 'Bookings'];
- const tabs = !user ? [['browse','Browse jobs'], ['workers','Find workers'], ['post','Post a job'], ['membership','Worker rates']]
-  : mode === 'customer' ? [['customer','Overview'], ['post','Post a job'], ['jobs','My jobs'], bookings, ['workers','Find workers'], ['profile','Profile']]
+ const tabs = !user ? [['browse','Browse jobs'], ['workers','Find workers'], ['post','Post a job'], ['plus','Customer Plus'], ['membership','Worker rates']]
+  : mode === 'customer' ? [['customer','Overview'], ['post','Post a job'], ['jobs','My jobs'], bookings, ['workers','Find workers'], ['plus','Customer Plus'], ['profile','Profile']]
   : [['dashboard','Overview'], ['browse','Browse jobs'], ['quotes','My quotes'], bookings, ['membership','Membership'], ['profile', isWorker() ? 'Worker profile' : 'Profile']];
  $('tabs').innerHTML = tabs.map(([id, name]) =>
   `<a class="tab${id.split('/')[0] === page ? ' active' : ''}" ${id.split('/')[0] === page ? 'aria-current="page"' : ''} style="text-decoration:none" href="#${id}">${name}</a>`).join('');
@@ -280,7 +290,9 @@ async function jobPhotos(jobId) {
   `<figure><a href="${esc(s.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(s.signedUrl)}" alt="Job photo"></a></figure>`).join('')}</div>`;
 }
 
-const budgetNote = cents => cents >= pricing.min_job_cents
+const budgetNote = cents => hasPlus
+ ? `With Customer Plus there is no booking fee.${cents >= pricing.min_job_cents ? ` At this price you would pay ${money(cents)} in total.` : ''}`
+ : cents >= pricing.min_job_cents
  ? `At this price you would pay ${money(cents + bookingFee(cents))} in total, including a ${money(bookingFee(cents))} TaskMate booking fee.`
  : `The total you pay is the job price plus a TaskMate booking fee: ${feeRule()}.`;
 const jobForm = (job = {}) => `
@@ -363,6 +375,10 @@ function tierCards(tiers, currentRank, label = 'Your tier') {
   <span class="tag green">Free to earn</span>${t.rank === currentRank ? ` <span class="tag">${label}</span>` : ''}</div>`).join('')}</div>`;
 }
 
+/** What a member has paid for one of the two memberships. */
+const membershipPayments = payments => payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
+     payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded',disputed:'Disputed'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : '';
+
 const JOB_LABEL = {open:'Open for quotes',assigned:'Worker chosen',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled',disputed:'Problem reported'};
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const myJobs = () => ok(db.from('jobs').select('*, quotes(status)').eq('customer_id', user.id).order('created_at', {ascending:false}));
@@ -390,6 +406,7 @@ const pages = {
    <aside class="side"><h3>How TaskMate works</h3><ol><li>Customers post a job.</li><li>Workers send quotes.</li><li>Customers choose a worker.</li>
     <li>The customer confirms the work is done, then pays online.</li><li>The customer and the worker review each other.</li></ol>
     <p class="muted">Customers pay the job price plus a TaskMate booking fee: ${feeRule()}. You always see the total before you book.</p>
+    <p><a href="#plus">See booking fees and Customer Plus</a></p>
     <p><a href="#membership">See worker commission rates</a></p></aside></div>`;
   await drawJobs();
  },
@@ -480,7 +497,7 @@ const pages = {
   if (mine) {
    side = `<div class="panel"><h2>Quotes</h2><div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
      <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents + q.booking_fee_cents)}<div class="meta">total</div></div></div>
-     <p class="meta">${money(q.amount_cents)} job price + ${money(q.booking_fee_cents)} TaskMate booking fee</p>
+     <p class="meta">${money(q.amount_cents)} job price + ${q.booking_fee_cents ? `${money(q.booking_fee_cents)} TaskMate booking fee` : 'no booking fee with Customer Plus'}</p>
      <p>${esc(q.message)}</p>${quoteFacts(q.worker)}<div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile, job history and reviews</a>
      ${job.status === 'open' && q.status === 'pending' ? `<button class="btn" data-action="askAcceptQuote" data-id="${esc(q.id)}" data-price="${q.amount_cents}" data-fee="${q.booking_fee_cents}" data-name="${esc(q.worker.name)}">Accept quote</button>`
       : `<span class="tag ${q.status === 'accepted' ? 'green' : 'grey'}">${q.status === 'accepted' ? 'Accepted' : q.status === 'declined' ? 'Not chosen' : 'Pending'}</span>`}</div></article>`).join('')
@@ -592,19 +609,39 @@ const pages = {
   view.innerHTML = `<div class="panel"><h2>Four tiers, all free to earn</h2>
     <p>Every worker starts at Bronze. Do good work and your commission drops automatically. You never need to buy anything to move up.</p>${tierCards(tiers, d?.tier.tier_rank, d?.professional ? 'Your free tier' : undefined)}</div>
    <section class="pro"><span class="tag gold">OPTIONAL MEMBERSHIP</span><h2>TaskMate Professional – Gold</h2>
-    <p>For workers who want to stand out from day one. This is the only paid membership on TaskMate, and you can earn every tier without it.</p>
+    <p>For workers who want to stand out from day one. It is optional, and you can earn every tier without it.</p>
     <ul><li>14% commission straight away, or 11.9% once you earn Platinum</li><li>A gold Professional badge on your profile and quotes</li><li>Featured listing in Find workers, above other workers</li><li>Your quotes are listed first for customers</li><li>Up to 12 portfolio photos on your profile instead of 4</li></ul>
     ${status}
     <h3>Your 14% rate is protected</h3>
     <p>You can still earn Platinum for free and pay 11.9%. If you later stop meeting the Platinum requirements and the 30-day grace period ends, you go back to Gold at 14%. You do not drop to Bronze at 18% while your membership is paid.</p>
     <p class="muted">This paid membership is not the free Gold tier, which any worker can earn. If your membership ends, you pay the rate of the free tier you have earned.</p>
     <div class="price-switch">${buy('month', '$179', 'AUD per month', 'Renews every month until you cancel.')}${buy('year', '$1,790', 'AUD per year', 'Renews every year. Saves $358 on 12 monthly payments.')}</div>
-    ${live ? `<button class="btn secondary" data-action="updateCard">Update card or see invoices</button>
-      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership" data-now="' + (OVERDUE.includes(s.status) ? '1' : '') + '">Cancel membership</button>'}` : ''}
+    ${live ? `<button class="btn secondary" data-action="updateCard" data-product="professional_gold">Update card or see invoices</button>
+      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership" data-product="professional_gold">Keep my membership</button>' : '<button class="btn danger" data-action="askCancelMembership" data-product="professional_gold" data-now="' + (OVERDUE.includes(s.status) ? '1' : '') + '">Cancel membership</button>'}` : ''}
     ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="worker">Create a free account</button>' : !isWorker() ? `<p class="muted">Activate worker access on this account to join.</p>${activateButton('worker')}` : ''}</section>
-   ${d?.membership_payments.length ? `<div class="panel"><h2>Membership payments</h2><div class="tablewrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Status</th><th>Covers until</th><th class="num">Amount</th><th></th></tr></thead><tbody>${
-     d.membership_payments.map(p => `<tr><td>${day(p.paid_at || p.created_at)}</td><td>${p.plan_interval === 'year' ? 'Annual' : 'Monthly'}</td><td>${{paid:'Paid',failed:'Failed',refunded:'Refunded',disputed:'Disputed'}[p.status] || 'Pending'}${p.failure_reason ? `<div class="meta">${esc(p.failure_reason)}</div>` : ''}</td><td>${day(p.period_end)}</td><td class="num">${money(p.amount_cents)}</td><td>${/^https:\/\//.test(p.invoice_url || '') ? `<a href="${esc(p.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+   ${membershipPayments(d?.membership_payments ?? [])}
    <div class="panel"><h2>How commission works</h2><ul><li>Commission comes out of each job after the customer pays. No job, no fee.</li><li>If more than one rate applies to you, you always get the lowest. Rates are never added together.</li><li>If your results drop below your tier, you have 30 days to recover before it changes.</li><li>Commission rates do not include GST. Any GST is shown separately.</li><li>If you cancel Professional, you keep its benefits until the end of the time you paid for, and you keep any tier you earned.</li></ul></div>`;
+ },
+
+ async plus(view) {
+  const d = user && isCustomer() ? await rpc('customer_plus') : null, s = d?.subscription, live = s && CHARGING.includes(s.status);
+  if (d) hasPlus = d.active; // Fresh from the database, so the estimates on other pages are right too.
+  const status = !live ? '' : OVERDUE.includes(s.status)
+   ? '<div class="error">Your last membership payment did not go through. Update your card to keep booking without a fee.</div>'
+   : d.active ? `<div class="notice"><strong>Your membership is active.</strong> ${s.cancel_at_period_end ? `It ends on ${day(s.paid_until)} and will not renew.` : `It renews on ${day(s.current_period_end)}.`}</div>`
+   : '<div class="warn">Stripe is confirming your payment. Your bookings have no booking fee as soon as it is confirmed.</div>';
+  view.innerHTML = `<section class="pro"><span class="tag gold">OPTIONAL MEMBERSHIP</span><h2>TaskMate Customer Plus</h2>
+    <p>For customers who book often. Pay once a year and there is no TaskMate booking fee on the jobs you book.</p>
+    <ul><li>No booking fee on any job you book while your membership is active</li><li>You pay only the price you agreed with the worker</li><li>Cancel at any time and keep it until the end of the year you paid for</li></ul>
+    ${status}
+    <div class="price-switch"><div class="option"><div class="big">$80</div><div>AUD per year</div><p class="muted">Renews every year until you cancel.</p>
+     ${live || !d ? '' : '<button class="btn" data-action="askJoinPlus">Join Customer Plus</button>'}</div></div>
+    ${live ? `<button class="btn secondary" data-action="updateCard" data-product="customer_plus">Update card or see invoices</button>
+      ${s.cancel_at_period_end ? '<button class="btn secondary" data-action="resumeMembership" data-product="customer_plus">Keep my membership</button>' : `<button class="btn danger" data-action="askCancelMembership" data-product="customer_plus" data-now="${OVERDUE.includes(s.status) ? '1' : ''}">Cancel membership</button>`}` : ''}
+    ${!user ? '<button class="btn" data-action="auth" data-screen="register" data-start="customer">Create a free account</button>' : !isCustomer() ? `<p class="muted">Activate customer access on this account to join.</p>${activateButton('customer')}` : ''}</section>
+   <div class="panel"><h2>Booking fees without Customer Plus</h2><p>You pay the job price plus one booking fee. You see the total before you accept a quote.</p>${feeTable()}</div>
+   ${membershipPayments(d?.payments ?? [])}
+   <div class="panel"><h2>How Customer Plus works</h2><ul><li>The fee is set when you accept a quote. Jobs you booked before joining keep the fee you agreed to.</li><li>If your membership ends, jobs you have already booked stay free of a booking fee. New bookings have the normal fee.</li><li>It is for customers. It does not change the commission a worker pays.</li></ul></div>`;
  },
 
  async profile(view) {
@@ -762,7 +799,7 @@ const actions = {
   await visit('browse', 'You have logged out.');
  },
  askAcceptQuote: d => openModal(`<h2>Accept this quote</h2><p>${esc(d.name)} will be asked to accept the job. You pay nothing now. You pay after you confirm the work is done.</p>
-  ${priceLines(Number(d.price), Number(d.fee))}<p class="muted">The booking fee pays for TaskMate’s service: finding and comparing workers, managing the booking and help if something goes wrong. It is the same however you pay.</p>
+  ${priceLines(Number(d.price), Number(d.fee))}<p class="muted">${Number(d.fee) ? 'The booking fee pays for TaskMate’s service: finding and comparing workers, managing the booking and help if something goes wrong. It is the same however you pay.' : 'You have Customer Plus, so there is no booking fee on this job.'}</p>
   <div class="formerror"></div><button class="btn" data-action="acceptQuote" data-id="${esc(d.id)}" data-total="${Number(d.price) + Number(d.fee)}">Accept for ${money(Number(d.price) + Number(d.fee))}</button>`),
  acceptQuote: async d => { await rpc('book_quote', {p_quote:d.id, p_total_cents:Number(d.total)}); await visit('bookings/customer', 'Quote accepted. The worker now needs to accept the job.'); },
  withdrawQuote: change('withdraw_quote', 'Your quote was withdrawn.', d => ({p_quote:d.id})),
@@ -811,10 +848,14 @@ const actions = {
  },
  askJoin: d => openModal(`<h2>Join TaskMate Professional</h2><p>${d.interval === 'month' ? '<strong>$179 AUD per month</strong>, charged now and every month' : '<strong>$1,790 AUD per year</strong>, charged now and every year'} until you cancel. You can cancel at any time on this page.</p><p class="muted">Membership is optional. All four tiers stay free to earn without it.</p><p class="muted">By continuing you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/refunds" target="_blank">Refund Policy</a>.</p><div class="formerror"></div><button class="btn" data-action="join" data-interval="${esc(d.interval)}">Continue to secure checkout</button>`),
  join: d => go(['membership/checkout', {interval:d.interval}]),
- updateCard: () => go(['membership/card']),
- askCancelMembership: d => openModal('<h2>Cancel Professional?</h2><p>' + (d.now ? 'Your last payment did not go through, so your membership ends today. Stripe stops trying your card and you will not be charged again. You keep your earned tier.' : 'You keep all benefits until the end of the time you have paid for. After that you go back to your earned tier, and you will not be charged again.') + '</p><div class="formerror"></div><button class="btn danger" data-action="cancelMembership">Cancel membership</button>'),
- async cancelMembership() { const {ended} = await api('membership/cancel'); closeModal(); await draw(); say(ended ? 'Your membership has ended. Your card will not be charged again.' : 'Your membership will not renew. Your card will not be charged again.'); },
- async resumeMembership() { await api('membership/resume'); await draw(); say('Your membership will keep renewing.'); },
+ askJoinPlus: () => openModal('<h2>Join Customer Plus</h2><p><strong>$80 AUD per year</strong>, charged now and every year until you cancel. You can cancel at any time on this page.</p><p class="muted">It covers jobs you book from now on. Jobs you have already booked keep their booking fee.</p><p class="muted">By continuing you agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/refunds" target="_blank">Refund Policy</a>.</p><div class="formerror"></div><button class="btn" data-action="joinPlus">Continue to secure checkout</button>'),
+ joinPlus: () => go(['membership/checkout', {product:'customer_plus', interval:'year'}]),
+ updateCard: d => go(['membership/card', {product:d.product}]),
+ askCancelMembership: d => openModal(`<h2>Cancel ${d.product === 'customer_plus' ? 'Customer Plus' : 'Professional'}?</h2><p>` + (d.product === 'customer_plus' ? (d.now
+  ? 'Your last payment did not go through, so your membership ends today. Stripe stops trying your card and you will not be charged again. New bookings have the normal booking fee.'
+  : 'You keep it until the end of the year you have paid for. After that, new bookings have the normal booking fee, and you will not be charged again.') : d.now ? 'Your last payment did not go through, so your membership ends today. Stripe stops trying your card and you will not be charged again. You keep your earned tier.' : 'You keep all benefits until the end of the time you have paid for. After that you go back to your earned tier, and you will not be charged again.') + '</p><div class="formerror"></div><button class="btn danger" data-action="cancelMembership" data-product="' + esc(d.product) + '">Cancel membership</button>'),
+ async cancelMembership(d) { const {ended} = await api('membership/cancel', {product:d.product}); closeModal(); await draw(); say(ended ? 'Your membership has ended. Your card will not be charged again.' : 'Your membership will not renew. Your card will not be charged again.'); },
+ async resumeMembership(d) { await api('membership/resume', {product:d.product}); await draw(); say('Your membership will keep renewing.'); },
  startPayouts: () => go(['payouts/start']),
  async removePhoto(d) { await saveProfile({portfolio_paths:profile.portfolio_paths.filter(p => p !== d.path)}); await discard([d.path]); await draw(); }
 };
@@ -966,11 +1007,12 @@ async function afterCheckout() {
  if (membership === 'cancelled' || payment === 'cancelled') return say('Checkout was closed. You have not been charged.');
  if (membership !== 'success' && payment !== 'success') return;
  say('Thanks. Waiting for Stripe to confirm your payment…');
- const id = query.get('booking');
+ const id = query.get('booking'), plus = location.hash === '#plus';
  for (let i = 0; i < 15 && user; i++) {
   if (membership) {
-   if (i % 3 === 0) await api('membership/confirm').catch(error => console.error(error));
-   if ((await rpc('worker_dashboard')).professional) { await draw(); return say('Payment confirmed. Welcome to TaskMate Professional!'); }
+   if (i % 3 === 0) await api('membership/confirm', {product:plus ? 'customer_plus' : 'professional_gold'}).catch(error => console.error(error));
+   const joined = plus ? (await rpc('customer_plus')).active : (await rpc('worker_dashboard')).professional;
+   if (joined) { await draw(); return say(`Payment confirmed. Welcome to ${plus ? 'Customer Plus' : 'TaskMate Professional'}!`); }
   } else {
    // Asks our server, which asks Stripe. The address in the browser is never proof of payment.
    const {status} = await api('jobs/confirm', {bookingId:id}).catch(error => { console.error(error); return {}; });
