@@ -259,3 +259,11 @@ div.review { border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:12p
 .facts dd { margin:0;overflow-wrap:anywhere; }
 .rowbuttons { margin:8px -3px 0; }
 @media(max-width:760px) { .facts { grid-template-columns:minmax(0,1fr); } }
+
+/* Services and areas to pick from */
+.chips { display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px; }
+.chip { border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;padding:10px 16px;font:inherit;font-weight:650;cursor:pointer; }
+.chip:hover,.chip[aria-pressed=true] { border-color:var(--ink);background:var(--ink);color:#fff; }
+.ticks { display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 14px; }
+.ticks legend { font-weight:700; }
+table.fees { min-width:0;max-width:460px; }

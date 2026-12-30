@@ -1,8 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type Stripe from 'stripe'
 import { run } from './server.mts'
-import { catchUp, noteFailedRefund, NotRecorded, recordJobPayment, refId } from './payments.mts'
-import { isProfessional, saveInvoice, saveSubscription } from './membership.mts'
+import { catchUp, noteFailedRefund, NotRecorded, recordJobPayment, refId, settleBooking } from './payments.mts'
+import { productOf, saveInvoice, saveSubscription } from './membership.mts'
 
 /** Every Stripe message TaskMate acts on. The live webhook must send all of these. */
 export const EVENTS = [
@@ -35,7 +35,7 @@ async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) 
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
-      if (!isProfessional(event.data.object.metadata)) return
+      if (!productOf(event.data.object.metadata)) return
       await requireMember(db, event.data.object.metadata.user_id)
       // Events can arrive out of order, so always save what Stripe says right now.
       await saveSubscription(db, await stripe.subscriptions.retrieve(event.data.object.id))
@@ -44,7 +44,7 @@ async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) 
     case 'invoice.paid':
     case 'invoice.payment_failed': {
       const metadata = event.data.object.parent?.subscription_details?.metadata
-      if (isProfessional(metadata)) await requireMember(db, metadata!.user_id)
+      if (productOf(metadata)) await requireMember(db, metadata!.user_id)
       return saveInvoice(stripe, db, event.data.object, event.type === 'invoice.paid')
     }
     case 'refund.failed':
@@ -55,6 +55,9 @@ async function process(stripe: Stripe, db: SupabaseClient, event: Stripe.Event) 
       const intentId = refId(event.data.object.payment_intent)
       // A refund that failed puts the worker's share back.
       if (intentId) await catchUp(stripe, db, intentId, event.type === 'refund.failed')
+      // A dispute TaskMate has just won can be the last thing a worker's share was waiting for.
+      const [held] = intentId ? await run(db.from('payments').select('id').eq('stripe_payment_intent_id', intentId).is('released_at', null)) : []
+      if (held) await settleBooking(stripe, db, held.id)
       if (event.type === 'refund.failed') await noteFailedRefund(stripe, db, event.data.object)
       return
     }

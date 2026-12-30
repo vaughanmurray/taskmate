@@ -1,5 +1,5 @@
 // Commission rules, permissions and private information. Uses the throwaway database only, apart from the last few checks.
-import { admin, booking, call, check, context, env, eq, hook, main, one, payment, q, refused, rpc, sql, user, visitor } from './lib.mjs'
+import { admin, booking, call, feeFor, openJob, server, check, context, env, eq, hook, main, one, payment, q, refused, rpc, sql, user, visitor } from './lib.mjs'
 
 const NEXT = process.env.TEST_TEMPLATE !== 'taskmate_live'
 const tier = (person, rank) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, $2, now(), now(), now() + interval '20 days')
@@ -20,14 +20,18 @@ async function as(person, text, values) {
 await main({
   async commissionRules() {
     const customer = await user('Casey Customer')
-    eq('booking fee is 3%, minimum $2', (await visitor.db.rpc('pricing')).data, { min_job_cents: 2000, booking_fee_bps: 300, booking_fee_min_cents: 200 })
+    const { fees, payments_open } = (await visitor.db.rpc('pricing')).data
+    eq('the seven booking fees, as agreed', [fees.map((f) => [f.min_cents, f.fee_cents]), payments_open], [[[0, 796], [5000, 1196], [10000, 1596], [15000, 2396], [20000, 3196], [25000, 3996], [30000, 4796]], true])
+    for (const [cents, fee] of [[2000, 796], [4999, 796], [5000, 1196], [9999, 1196], [10000, 1596], [14999, 1596], [15000, 2396], [19999, 2396], [20000, 3196], [24999, 3196], [25000, 3996], [29999, 3996], [30000, 4796], [9000000, 4796]]) {
+      eq(`$${cents / 100}: fee $${fee / 100}`, (await one('select private.booking_fee($1) f', [cents])).f, fee)
+    }
     eq('tier rates', (await q('select code, commission_bps from achievement_tiers order by rank').catch(() => q('select name as code, commission_bps from achievement_tiers order by rank'))).map((t) => t.commission_bps), [1800, 1600, 1400, 1190])
     for (const [rank, name, bps] of [[1, 'Bronze', 1800], [2, 'Silver', 1600], [3, 'Gold', 1400], [4, 'Platinum', 1190]]) {
       const person = await user(`Tier ${name}worker`)
       await tier(person, rank)
       for (const cents of [2000, 6000, 50000, 12345]) {
         const p = await payment(await booking(customer, person, cents)), commission = Math.round(cents * bps / 1e4)
-        eq(`${name}, $${cents / 100}`, [p.commission_rate_bps, p.commission_cents, p.worker_payout_cents, p.booking_fee_cents, p.gst_cents], [bps, commission, cents - commission, Math.max(200, Math.round(cents * 0.03)), 0])
+        eq(`${name}, $${cents / 100}`, [p.commission_rate_bps, p.commission_cents, p.worker_payout_cents, p.booking_fee_cents, p.gst_cents], [bps, commission, cents - commission, feeFor(cents), 0])
       }
     }
     const member = await user('Gold Memberworker'), charged = async () => (await payment(await booking(customer, member, 10000))).commission_rate_bps
@@ -45,23 +49,167 @@ await main({
     eq('a cancelled membership gives nothing, whatever date it has', await charged(), 1800)
   },
 
+  /** A grace period can end hours before the daily review. The rate must be right for a job finished in between. */
+  async graceTiming() {
+    const customer = await user('Casey Customer'), member = await user('Gold Memberworker'), free = await user('Free Plainworker'), boss = await admin()
+    await gold(member)
+    const platinum = (person, ends) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, 4, now(), now() - interval '30 days', now() + $2::interval)
+      on conflict (worker_id) do update set tier_rank = 4, grace_started_at = excluded.grace_started_at, grace_ends_at = excluded.grace_ends_at`, [person.id, ends])
+    for (const [person, ends, bps, what] of [[member, '1 hour', 1190, 'member, grace period still running: 11.9%'], [member, '-1 hour', 1400, 'member, grace period over: 14%'], [free, '1 hour', 1190, 'no membership, grace period still running: 11.9%'], [free, '-1 hour', 1800, 'no membership, grace period over: the tier their results match']]) {
+      const b = await booking(customer, person, 10000, 'awaiting')
+      await platinum(person, ends)
+      await rpc(customer, 'confirm_booking_done', { p_booking: b.id })
+      eq(what, (await payment(b)).commission_rate_bps, bps)
+    }
+    for (const [person, bps] of [[member, 1400], [free, 1800]]) {
+      const kept = person === member, who = kept ? 'member' : 'no membership'
+      eq(`${who}: the history says whether the membership protected the rate`, (await one("select protected from tier_history where worker_id = $1 and event = 'downgraded' order by id desc limit 1", [person.id])).protected, kept)
+      await platinum(person, '1 hour')
+      const b = await booking(customer, person, 10000, 'awaiting')
+      await rpc(customer, 'open_dispute', { p_booking: b.id, p_reason: 'Not finished as agreed' })
+      await platinum(person, '-1 hour')
+      await rpc(boss, 'admin_resolve_dispute', { p_dispute: (await one('select id from disputes where booking_id = $1', [b.id])).id, p_resolution: 'completed', p_note: 'Finished' })
+      eq(`${who}: the right rate when a problem is settled after the grace period`, (await payment(b)).commission_rate_bps, bps)
+    }
+  },
+
   async bookingRules() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
     const { data } = await customer.db.from('jobs').insert({ title: 'Clean the gutters', description: 'Single storey house gutters', category: 'Cleaning', suburb: 'Ipswich', state: 'QLD', budget_cents: 9000 }).select('id').single()
     await refused('a quote under $20', () => rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 1999, p_message: 'cheap one here' }), /between \$20/)
     const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'I can do this one' })
+    await refused('booking a worker who cannot be paid', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 9000 + 1196 }), /not finished setting up/)
+    await booking(customer, person, 2000, 'unpaid') // Also gives the worker a payout account.
     await refused('booking at an out-of-date total', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 9000 }), /changed/)
-    await refused('someone else accepting the quote', () => rpc(other, 'book_quote', { p_quote: quote, p_total_cents: 9270 }), /not found/i)
+    await refused('someone else accepting the quote', () => rpc(other, 'book_quote', { p_quote: quote, p_total_cents: 10196 }), /not found/i)
     await refused('quoting on your own job', () => rpc(customer, 'submit_quote', { p_job: data.id, p_amount_cents: 9000, p_message: 'mine to do' }), /own job/)
     const early = await booking(customer, person, 8000, 'confirmed')
     await rpc(customer, 'cancel_booking', { p_booking: early.id, p_reason_code: 'plans_changed' })
-    eq('a customer cancelling first: nothing to pay, not held against the worker', [await payment(early) ?? null, (await one('select outcome from bookings where id = $1', [early.id])).outcome], [null, 'excluded'])
+    eq('a customer cancelling: job price owed back, not held against the worker', [(await payment(early)).refund_due, (await one('select outcome from bookings where id = $1', [early.id])).outcome], ['job', 'excluded'])
     const walked = await booking(customer, person, 8000, 'in_progress')
     await rpc(person, 'cancel_booking', { p_booking: walked.id, p_reason_code: 'other' })
-    eq('a worker cancelling: counts against them and the job reopens', [(await one('select outcome from bookings where id = $1', [walked.id])).outcome, (await one('select status from jobs where id = $1', [walked.job])).status], ['worker_fault', 'open'])
+    eq('a worker cancelling: everything owed back, counts against them and the job reopens', [(await payment(walked)).refund_due, (await one('select outcome from bookings where id = $1', [walked.id])).outcome, (await one('select status from jobs where id = $1', [walked.job])).status], ['all', 'worker_fault', 'open'])
+    const late = await booking(customer, person, 8000, 'unpaid')
+    await rpc(customer, 'cancel_booking', { p_booking: late.id, p_reason_code: 'x' })
+    eq('a payment that lands in the same moment as a cancellation is recorded and owed back in full', [await server('svc_record_job_payment', { p_payment: (await payment(late)).id, p_intent: 'pi_late', p_charge: 'ch_late', p_amount: 8000 + 1196, p_fee: 100, p_transfer: null, p_receipt: null, p_livemode: false }),
+      (await payment(late)).refund_due, (await one('select stage from bookings where id = $1', [late.id])).stage, await server('svc_release_payment', { p_payment: (await payment(late)).id })], ['paid', 'all', 'cancelled', 'A refund is on its way to the customer'])
     const done = await booking(customer, person, 8000, 'awaiting')
     await refused('cancelling after the work is done', () => rpc(customer, 'cancel_booking', { p_booking: done.id, p_reason_code: 'x' }), /no longer be cancelled/)
     await refused('a worker confirming their own work', () => rpc(person, 'confirm_booking_done', { p_booking: done.id }), /not marked/)
+  },
+
+  /** Customers' membership, checked by the database at each step. The real Stripe purchase is in membership.mjs. */
+  async customerPlus() {
+    const customer = await user('Casey Customer', 'customer'), person = await user('Wren Worker')
+    const join = (status, until, ending = false) => q(`insert into professional_subscriptions (user_id, stripe_subscription_id, stripe_customer_id, plan_interval, status, paid_until, cancel_at_period_end, livemode, product)
+      values ($1::uuid, 'sub_plus_' || ($1::uuid)::text, 'cus_local', 'year', $2, now() + $3::interval, $4, false, 'customer_plus')
+      on conflict (stripe_subscription_id) do update set status = excluded.status, paid_until = excluded.paid_until, cancel_at_period_end = excluded.cancel_at_period_end`, [customer.id, status, until, ending])
+    const fee = async (cents = 20000) => { const b = await booking(customer, person, cents, 'pending'), x = await one('select booking_fee_cents f, booking_fee_waived_cents w from bookings where id = $1', [b.id]); return [x.f, x.w, (await payment(b)).booking_fee_cents] }
+    eq('no membership: the normal fee', await fee(), [3196, 0, 3196])
+    await join('active', '200 days')
+    for (const cents of [2000, 5000, 10000, 15000, 20000, 25000, 30000]) eq(`active, $${cents / 100} job: no fee`, await fee(cents), [0, feeFor(cents), 0])
+    const kept = await booking(customer, person, 20000, 'confirmed')
+    eq('it does not change what the worker pays', (await payment(kept)).commission_rate_bps, 1800)
+    await join('active', '200 days', true)
+    eq('cancelled but paid for: still no fee until it ends', (await fee())[0], 0)
+    await join('active', '-1 hour', true)
+    eq('ended: the fee is back', (await fee())[0], 3196)
+    await join('active', '-1 hour')
+    eq('renewal being collected today: still no fee', (await fee())[0], 0)
+    await join('active', '-3 days')
+    eq('renewal never arrived: the fee is back', (await fee())[0], 3196)
+    await join('past_due', '-1 hour')
+    eq('renewal failed: the fee is back', (await fee())[0], 3196)
+    await join('canceled', '200 days')
+    eq('ended in Stripe, whatever date it has', (await fee())[0], 3196)
+    eq('a booking made while it was active is never charged the fee later', [(await payment(kept)).booking_fee_cents, (await one('select booking_fee_cents f from bookings where id = $1', [kept.id])).f], [0, 0])
+    await join('active', '200 days')
+    await q("update professional_subscriptions set livemode = true where user_id = $1", [customer.id])
+    eq('a membership from the other payment mode gives nothing', (await fee())[0], 3196)
+    await q("update professional_subscriptions set livemode = false where user_id = $1", [customer.id])
+
+    const both = await user('Bo Both')
+    await q(`insert into professional_subscriptions (user_id, stripe_subscription_id, stripe_customer_id, plan_interval, status, paid_until, livemode, product) values ($1, 'sub_both', 'cus_x', 'year', 'active', now() + interval '1 year', false, 'customer_plus')`, [both.id])
+    let d = await rpc(both, 'worker_dashboard')
+    eq('Customer Plus does not give a worker the Gold rate or show as their Gold membership', [d.commission_bps, d.professional, d.subscription], [1800, false, null])
+    await q("update professional_subscriptions set product = 'worker_gold' where user_id = $1", [both.id])
+    d = await rpc(both, 'worker_dashboard')
+    eq('worker Gold does not remove booking fees', [d.commission_bps, (await rpc(both, 'customer_plus')).active], [1400, false])
+    const list = await rpc(customer, 'customer_plus')
+    check('the member sees their status and what they saved', list.active && list.subscription.paid_until && list.saved_cents > 0, list)
+  },
+
+  /** Rates are fixed when the customer confirms the job, and the reports add up. */
+  async commissionAndReports() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
+    const b = await booking(customer, person, 20000, 'awaiting')
+    eq('worked out when the customer pays', [(await payment(b)).commission_rate_bps, (await payment(b)).worker_payout_cents], [1800, 16400])
+    await tier(person, 2)
+    await rpc(customer, 'confirm_booking_done', { p_booking: b.id })
+    let p = await payment(b)
+    eq('fixed at the worker’s rate on the day the job is confirmed', [p.commission_rate_bps, p.worker_payout_cents, p.platform_net_cents], [1600, 16800, 3200 + 3196 - 100])
+    let books = await rpc(boss, 'admin_reconciliation', { p_from: '2020-01-01', p_to: '2099-01-01' })
+    eq('before release it is held, not earned', [books.held_cents, books.commission_cents, books.difference_cents, books.customers_paid_cents], [20000, 0, 0, 23196])
+    eq('and Admin overview agrees', (({ held_cents, commission_cents }) => [held_cents, commission_cents])(await rpc(boss, 'admin_money')), [20000, 0])
+    eq('released once every condition is met', await server('svc_release_payment', { p_payment: p.id }), null)
+    await tier(person, 1)
+    await q('select private.create_payment($1)', [b.id])
+    p = await payment(b)
+    eq('after release nothing can change the commission', [p.commission_rate_bps, p.worker_payout_cents], [1600, 16800])
+    books = await rpc(boss, 'admin_reconciliation', { p_from: '2020-01-01', p_to: '2099-01-01' })
+    eq('the report adds up and shows the worker is still owed', [books.commission_cents, books.worker_earned_cents, books.held_cents, books.difference_cents, books.problems.map((x) => x.what)], [3200, 16800, 0, 0, ['worker has $0.00 but should have $168.00']])
+    for (const kind of ['jobs', 'waiting_payouts', 'transfers', 'payments', 'bookings', 'memberships']) await rpc(boss, 'admin_list', { p_kind: kind, p_search: '' })
+    eq('it is listed as waiting for its transfer', (await rpc(boss, 'admin_list', { p_kind: 'waiting_payouts', p_search: '' })).map((x) => [x.owed_cents, x.waiting_for]), [[16800, null]])
+
+    const set = (fees, note = 'New prices') => rpc(boss, 'admin_set_booking_fees', { p_fees: fees, p_note: note })
+    await refused('fees that skip the cheapest jobs', () => set([{ min_cents: 5000, fee_cents: 100 }]), /start at \$0/)
+    await refused('two fees for one price', () => set([{ min_cents: 0, fee_cents: 100 }, { min_cents: 0, fee_cents: 200 }]), /same price/)
+    await refused('a negative fee', () => set([{ min_cents: 0, fee_cents: -100 }]), /\$0 to \$200/)
+    await refused('a change with no note', () => set([{ min_cents: 0, fee_cents: 100 }], ''), /note/)
+    await refused('a member changing fees', () => rpc(customer, 'admin_set_booking_fees', { p_fees: [{ min_cents: 0, fee_cents: 0 }], p_note: 'free' }), /dministrator/)
+    await set([{ min_cents: 0, fee_cents: 500 }, { min_cents: 10000, fee_cents: 900 }])
+    eq('new fees apply to new bookings only', [(await payment(await booking(customer, person, 20000, 'pending'))).booking_fee_cents, (await payment(b)).booking_fee_cents], [900, 3196])
+    check('and the change is in the activity log', (await one("select details from admin_audit_log where action = 'change_booking_fees'")).details.before.length === 7)
+
+    const slow = await booking(customer, person, 5000, 'awaiting')
+    await q("update bookings set marked_done_at = now() - interval '8 days' where id = $1", [slow.id])
+    await rpc(boss, 'admin_confirm_done', { p_booking: slow.id, p_note: 'No answer for a week' })
+    eq('an administrator can confirm for a customer who stopped answering', (await one('select stage from bookings where id = $1', [slow.id])).stage, 'completed')
+  },
+
+  /** Nothing real can be charged or sent until a person approves it. */
+  async liveLock() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
+    const done = await booking(customer, person, 20000), job = await openJob(customer, 5000)
+    const quote = await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: 5000, p_message: 'I can do this one' })
+    const waiting = await booking(customer, person, 7000, 'unpaid'), left = await booking(customer, person, 6000, 'confirmed')
+    // The records are in live mode, as they are for real customers today, and nobody has approved anything.
+    await q("update platform_settings set stripe_livemode = true; update stripe_accounts set livemode = true; update payments set livemode = true")
+    eq('visitors are told payments are not open', (await rpc(visitor, 'pricing')).payments_open, false)
+    await refused('a quote cannot be booked', () => rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: 5000 + 1196 }), /not open yet/)
+    eq('and the job stays open for later', (await one('select status from jobs where id = $1', [job])).status, 'open')
+    eq('a worker’s share cannot be released', [await server('svc_release_payment', { p_payment: (await payment(done)).id }), (await payment(done)).released_at], ['Live payments have not been approved', null])
+    const key = env.STRIPE_SECRET_KEY
+    env.STRIPE_SECRET_KEY = 'sk_' + 'live_made_up'; env.STRIPE_LIVE_APPROVED = 'true' // As if the live key were in place. It is made up, so Stripe would refuse it.
+    try {
+      const said = 'Online payments are not open yet. You have not been charged.'
+      eq('the checkout for a job is closed', (await call('pay-job', customer, { bookingId: waiting.id })).error, said)
+      eq('so is the checkout for Customer Plus', (await call('membership', customer, { product: 'customer_plus', interval: 'year' }, 'checkout')).error, said)
+      eq('and for worker Gold', (await call('membership', person, { interval: 'month' }, 'checkout')).error, said)
+      eq('approving needs the exact words', (await call('admin-payments', boss, { words: 'yes', note: 'x' }, 'approve-live')).http, 400)
+      eq('and a note', (await call('admin-payments', boss, { words: 'APPROVE LIVE PAYMENTS', note: '' }, 'approve-live')).http, 400)
+      check('and Stripe has to be ready', (await call('admin-payments', boss, { words: 'APPROVE LIVE PAYMENTS', note: 'x' }, 'approve-live')).http >= 409)
+      eq('it is still off after all that', (await one('select live_approved_at from platform_settings')).live_approved_at, null)
+    } finally { env.STRIPE_SECRET_KEY = key; delete env.STRIPE_LIVE_APPROVED }
+    eq('it cannot be approved with a test key', (await call('admin-payments', boss, { words: 'APPROVE LIVE PAYMENTS', note: 'x' }, 'approve-live')).http, 409)
+    for (const who of [customer, boss]) await refused('nobody can approve it around the server', () => rpc(who, 'svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'x' }), /permission denied/)
+    await rpc(person, 'cancel_booking', { p_booking: left.id, p_reason_code: 'other' })
+    eq('refunds are still owed and found while it is off', (await server('svc_money_due', { p_livemode: true })).map((x) => x.booking), [left.id])
+    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Ready' })
+    eq('once approved, the share can be released', await server('svc_release_payment', { p_payment: (await payment(done)).id }), null)
+    await server('svc_approve_live', { p_admin: boss.id, p_on: false, p_note: 'Stop' })
+    eq('and it can be switched off again, with both written down', [(await rpc(visitor, 'pricing')).payments_open, (await q("select action from admin_audit_log where action like '%live_payments' order by id")).map((x) => x.action)], [false, ['approve_live_payments', 'pause_live_payments']])
+    eq('the server key cannot be used by a member', (await customer.db.rpc('svc_money_due', { p_livemode: true })).error?.code, '42501')
   },
 
   async privateRecords() {
@@ -70,10 +218,9 @@ await main({
     await q("update bookings set cancel_reason = 'private words' where id = $1", [b.id])
     await tier(person, 1); await gold(person)
     await q("insert into membership_payments (user_id, amount_cents, stripe_invoice_id) values ($1, 17900, 'in_local')", [person.id])
-    await q("insert into stripe_accounts (worker_id, stripe_account_id) values ($1, 'acct_local')", [person.id])
     await q("insert into worker_payouts (id, worker_id, stripe_account_id, amount_cents, status, livemode, created_at) values ('po_local', $1, 'acct_local', 100, 'paid', false, now())", [person.id])
     for (const table of ['jobs', 'quotes', 'bookings', 'payments', 'profiles', 'professional_subscriptions', 'membership_payments', 'stripe_accounts', 'worker_payouts', 'worker_transfers', 'worker_tiers', 'tier_history', 'disputes', 'messages', 'reviews',
-      'worker_credentials', 'admin_users', 'admin_audit_log', 'platform_settings', 'stripe_customers', 'stripe_events', 'moderation_actions', 'message_flags']) {
+      'worker_credentials', 'admin_users', 'admin_audit_log', 'platform_settings', 'stripe_customers', 'stripe_events', 'moderation_actions', 'message_flags', 'booking_fee_brackets']) {
       const mine = (rows, who) => (rows ?? []).filter((row) => !Object.values(row).includes(who?.id)).length
       const select = table === 'bookings' && NEXT ? 'id, customer_id, worker_id' : '*'
       const [stranger, outside] = [await other.db.from(table).select(select), await visitor.db.from(table).select(select)]
@@ -85,9 +232,9 @@ await main({
       eq('neither side can read why the other cancelled', [(await person.db.from('bookings').select('cancel_reason')).error?.code, (await customer.db.from('bookings').select('cancel_reason')).error?.code], ['42501', '42501'])
     }
     for (const [table, change] of [['payments', { status: 'paid' }], ['bookings', { agreed_amount_cents: 1 }], ['professional_subscriptions', { paid_until: '2099-01-01' }], ['stripe_accounts', { stripe_account_id: 'acct_x' }], ['worker_tiers', { tier_rank: 4 }],
-      ['platform_settings', { booking_fee_bps: 0 }], ['achievement_tiers', { commission_bps: 0 }], ['admin_users', { user_id: other.id }], ['membership_payments', { status: 'paid' }], ['worker_credentials', { status: 'seen' }], ['profiles', { suspended_at: null }]]) {
-      const key = { payments: 'worker_id', bookings: 'worker_id', professional_subscriptions: 'user_id', membership_payments: 'user_id', admin_users: 'user_id', platform_settings: 'id', achievement_tiers: 'rank', profiles: 'id' }[table] ?? 'worker_id'
-      const answer = await person.db.from(table).update(change).eq(key, { platform_settings: true, achievement_tiers: 1 }[table] ?? person.id)
+      ['platform_settings', { booking_fee_bps: 0 }], ['platform_settings', { live_approved_at: '2026-01-01' }], ['booking_fee_brackets', { fee_cents: 0 }], ['achievement_tiers', { commission_bps: 0 }], ['admin_users', { user_id: other.id }], ['membership_payments', { status: 'paid' }], ['worker_credentials', { status: 'seen' }], ['profiles', { suspended_at: null }]]) {
+      const key = { payments: 'worker_id', bookings: 'worker_id', professional_subscriptions: 'user_id', membership_payments: 'user_id', admin_users: 'user_id', platform_settings: 'id', booking_fee_brackets: 'min_cents', achievement_tiers: 'rank', profiles: 'id' }[table] ?? 'worker_id'
+      const answer = await person.db.from(table).update(change).eq(key, { platform_settings: true, achievement_tiers: 1, booking_fee_brackets: 0 }[table] ?? person.id)
       check(`a member cannot change ${table}`, answer.error?.code === '42501', answer)
     }
     eq('a member cannot make themselves an administrator', (await person.db.from('admin_users').insert({ user_id: person.id })).error?.code, '42501')
@@ -157,12 +304,13 @@ await main({
 
   async serverDoors() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
-    const b = await booking(customer, person, 30000), waiting = await booking(customer, person, 5000, 'awaiting')
-    for (const [fn, action] of [['pay-job'], ['confirm-payment'], ['membership', 'checkout'], ['membership', 'cancel'], ['payouts', 'start'], ['admin-payments', 'refund-job'], ['admin-payments', 'stop-renewals']]) eq(`${fn} ${action ?? ''} needs a login`, (await call(fn, null, {}, action)).http, 401)
-    for (const action of ['status', 'refund-job', 'cancel-membership', 'stop-renewals', 'use-current-mode']) eq(`a member cannot use admin ${action}`, (await call('admin-payments', person, {}, action)).http, 403)
+    const b = await booking(customer, person, 30000, 'unpaid'), waiting = await booking(customer, person, 5000, 'awaiting')
+    for (const [fn, action] of [['pay-job'], ['confirm-payment'], ['settle-job'], ['membership', 'checkout'], ['membership', 'cancel'], ['payouts', 'start'], ['admin-payments', 'refund-job'], ['admin-payments', 'stop-renewals']]) eq(`${fn} ${action ?? ''} needs a login`, (await call(fn, null, {}, action)).http, 401)
+    for (const action of ['status', 'refund-job', 'cancel-membership', 'stop-renewals', 'use-current-mode', 'settle', 'approve-live', 'pause-live']) eq(`a member cannot use admin ${action}`, (await call('admin-payments', person, {}, action)).http, 403)
     eq('someone else cannot pay for or see a booking', [(await call('pay-job', other, { bookingId: b.id })).http, (await call('confirm-payment', other, { bookingId: b.id })).http, (await call('pay-job', person, { bookingId: b.id })).http], [404, 404, 404])
     eq('a made-up booking', (await call('pay-job', customer, { bookingId: "' or 1=1" })).http, 400)
-    eq('paying before the work is confirmed', (await call('pay-job', customer, { bookingId: waiting.id })).http, 409)
+    eq('paying twice', (await call('pay-job', customer, { bookingId: waiting.id })).http, 409)
+    await q('update stripe_accounts set payouts_enabled = false, livemode = true')
     eq('paying a worker with no payout account', (await call('pay-job', customer, { bookingId: b.id })).http, 409)
     const event = { id: 'evt_x', object: 'event', type: 'checkout.session.completed', livemode: false, data: { object: {} } }
     eq('a forged Stripe message', await hook(event, { secret: 'whsec_wrong' }), '400 Invalid signature')

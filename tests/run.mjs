@@ -1,7 +1,6 @@
 // Runs every test, several at once, each in its own process and database. See docs/database.md for what it needs.
 //   node run.mjs            everything
 //   node run.mjs jobs       one file       node run.mjs jobs:refunds   one scenario
-//   --before-approval       the database exactly as it is live, without the files in supabase/needs-approval
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,7 +9,7 @@ import { build, runFiles, WAITING } from './build-db.mjs'
 
 const here = import.meta.dirname
 const SERVER = process.env.TEST_POSTGRES ?? 'postgres://postgres@127.0.0.1:54321/'
-const words = process.argv.slice(2), before = words.includes('--before-approval'), chosen = words.filter((w) => !w.startsWith('--'))
+const chosen = process.argv.slice(2)
 
 const root = new pg.Client(SERVER + 'postgres')
 await root.connect()
@@ -31,7 +30,7 @@ const lane = async () => {
   while (next < jobs.length) {
     const { file, name } = jobs[next++], started = Date.now()
     const output = await new Promise((done) => {
-      const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', file + '.mjs', name], { cwd: here, env: { ...process.env, TEST_TEMPLATE: before ? 'taskmate_live' : 'taskmate_next' } })
+      const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', file + '.mjs', name], { cwd: here, env: { ...process.env, TEST_TEMPLATE: 'taskmate_next' } })
       let text = ''
       const stop = setTimeout(() => { text += '\nFAIL stopped after 6 minutes'; child.kill('SIGKILL') }, 360_000)
       child.stdout.on('data', (d) => { text += d }); child.stderr.on('data', (d) => { text += d })
@@ -44,6 +43,6 @@ const lane = async () => {
     console.log(output.split('\n').filter((l) => Number(bad) || process.env.SHOW ? l.trim() : /^INFO/.test(l)).join('\n').slice(0, 6000))
   }
 }
-await Promise.all(Array.from({ length: Number(process.env.LANES ?? 6) }, lane))
-console.log(`\n${passed} checks passed. ${failures.length ? 'FAILED: ' + failures.join(', ') : 'Nothing failed.'} (${before ? 'database as it is live' : 'with the waiting database changes'}, ${((Date.now() - began) / 1000).toFixed(0)}s)`)
+await Promise.all(Array.from({ length: Number(process.env.LANES ?? 10) }, lane))
+console.log(`\n${passed} checks passed. ${failures.length ? 'FAILED: ' + failures.join(', ') : 'Nothing failed.'} (${((Date.now() - began) / 1000).toFixed(0)}s)`)
 process.exit(failures.length ? 1 : 0)

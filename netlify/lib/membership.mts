@@ -4,41 +4,53 @@ import { protectLive, run } from './server.mts'
 import { catchUp } from './payments.mts'
 
 export type Interval = 'month' | 'year'
+/** Two separate memberships. A worker's Gold membership changes commission. A customer's Plus membership removes booking fees. */
+export type Product = 'worker_gold' | 'customer_plus'
 
-export const PRODUCT_NAME = 'TaskMate Professional – Gold'
-const PRODUCT_TAG = 'professional_gold'
-export const PLANS: Record<Interval, { lookupKey: string; amount: number }> = {
-  month: { lookupKey: 'taskmate_professional_gold_month', amount: 17900 },
-  year: { lookupKey: 'taskmate_professional_gold_year', amount: 179000 },
+type Plan = { lookupKey: string; amount: number }
+export const PRODUCTS: Record<Product, { tag: string; name: string; description: string; page: string; plans: Partial<Record<Interval, Plan>> }> = {
+  worker_gold: {
+    tag: 'professional_gold', name: 'TaskMate Professional – Gold', page: 'membership',
+    description: 'Optional membership: Gold badge, featured listing, quotes shown first, up to 12 portfolio photos and a protected 14% commission rate.',
+    plans: {
+      month: { lookupKey: 'taskmate_professional_gold_month', amount: 17900 },
+      year: { lookupKey: 'taskmate_professional_gold_year', amount: 179000 },
+    },
+  },
+  customer_plus: {
+    tag: 'customer_plus', name: 'TaskMate Customer Plus', page: 'plus',
+    description: 'Annual membership for customers: no TaskMate booking fees while it is active.',
+    plans: { year: { lookupKey: 'taskmate_customer_plus_year', amount: 8000 } },
+  },
 }
+export const PLANS = Object.values(PRODUCTS).flatMap((product) => Object.values(product.plans))
 
-/** Subscriptions in these states can still charge the worker, so a second one is refused. */
+/** Subscriptions in these states can still charge the member, so a second one is refused. */
 const OPEN_STATES = ['active', 'trialing', 'past_due', 'unpaid', 'paused']
 
-export const isProfessional = (metadata: Stripe.Metadata | null | undefined) => metadata?.taskmate === PRODUCT_TAG
+/** Which TaskMate membership something in Stripe belongs to, if any. */
+export const productOf = (metadata: Stripe.Metadata | null | undefined) =>
+  (Object.keys(PRODUCTS) as Product[]).find((product) => PRODUCTS[product].tag === metadata?.taskmate)
 
 /** Finds the price in Stripe and only creates what is missing, so nothing is duplicated. */
-export async function findOrCreatePrice(stripe: Stripe, interval: Interval): Promise<string> {
-  const plan = PLANS[interval]
+export async function findOrCreatePrice(stripe: Stripe, which: Product, interval: Interval): Promise<string> {
+  const { tag, name, description, plans } = PRODUCTS[which]
+  const plan = plans[interval]!
   const { data } = await stripe.prices.list({ lookup_keys: [plan.lookupKey], active: true, limit: 1 })
   const price = data[0]
   if (price) {
     if (price.unit_amount !== plan.amount || price.currency !== 'aud' || price.recurring?.interval !== interval || price.recurring.interval_count !== 1) {
-      throw new Error(`Stripe price ${price.id} does not match the ${interval} plan`)
+      throw new Error(`Stripe price ${price.id} does not match ${name}, ${interval}`)
     }
     return price.id
   }
 
   const products = await stripe.products.list({ active: true, limit: 100 })
   const product =
-    products.data.find((p) => isProfessional(p.metadata)) ??
+    products.data.find((p) => p.metadata.taskmate === tag) ??
     (await stripe.products.create(
-      {
-        name: PRODUCT_NAME,
-        description: 'Optional membership: Gold badge, featured listing, quotes shown first, up to 12 portfolio photos and a protected 14% commission rate.',
-        metadata: { taskmate: PRODUCT_TAG },
-      },
-      { idempotencyKey: 'taskmate-professional-gold-product' },
+      { name, description, metadata: { taskmate: tag } },
+      { idempotencyKey: `taskmate-${tag.replace('_', '-')}-product` },
     ))
   const created = await stripe.prices.create(
     {
@@ -48,7 +60,7 @@ export async function findOrCreatePrice(stripe: Stripe, interval: Interval): Pro
       recurring: { interval },
       lookup_key: plan.lookupKey,
       nickname: interval === 'month' ? 'Monthly' : 'Annual',
-      metadata: { taskmate: PRODUCT_TAG },
+      metadata: { taskmate: tag },
     },
     { idempotencyKey: `${plan.lookupKey}-price-${plan.amount}` },
   )
@@ -72,9 +84,10 @@ export async function findOrCreateCustomer(
   return customer.id
 }
 
-export async function openSubscriptions(stripe: Stripe, customer: string) {
+/** Memberships that can still be charged: one product, or all of them. */
+export async function openSubscriptions(stripe: Stripe, customer: string, product?: Product) {
   const { data } = await stripe.subscriptions.list({ customer, status: 'all', limit: 20 })
-  return data.filter((s) => isProfessional(s.metadata) && OPEN_STATES.includes(s.status))
+  return data.filter((s) => productOf(s.metadata) && (!product || productOf(s.metadata) === product) && OPEN_STATES.includes(s.status))
 }
 
 /** Stops every membership this account could still be charged for. Used when an account is suspended. */
@@ -103,6 +116,7 @@ export async function saveSubscription(db: SupabaseClient, sub: Stripe.Subscript
       p_canceled: date(sub.canceled_at),
       p_ended: date(sub.ended_at),
       p_livemode: sub.livemode,
+      p_product: productOf(sub.metadata),
     }),
   )
 }
@@ -156,7 +170,7 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
   const ref = invoice.parent?.subscription_details?.subscription
   if (!ref || !invoice.id) return
   const sub = await stripe.subscriptions.retrieve(typeof ref === 'string' ? ref : ref.id)
-  if (!isProfessional(sub.metadata)) return
+  if (!productOf(sub.metadata)) return
   await saveSubscription(db, sub)
 
   const payments = await stripe.invoicePayments.list({ invoice: invoice.id, limit: 10 })
@@ -198,7 +212,7 @@ export async function saveInvoice(stripe: Stripe, db: SupabaseClient, invoice: S
  */
 export async function catchUpInvoices(stripe: Stripe, db: SupabaseClient, which: { customer: string } | { created: { gte: number } }) {
   const invoices = (await stripe.invoices.list({ ...which, limit: 100 }).autoPagingToArray({ limit: 1000 }))
-    .filter((i) => isProfessional(i.parent?.subscription_details?.metadata))
+    .filter((i) => productOf(i.parent?.subscription_details?.metadata))
     .filter((i) => i.status === 'paid' || (i.status === 'open' && i.attempt_count > 0))
     .reverse() // Oldest first, so the newest state is saved last.
   let saved = 0

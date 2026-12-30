@@ -1,4 +1,4 @@
--- FOR APPROVAL. This file has NOT been run. It sits outside supabase/migrations so nothing runs it automatically.
+-- Run on the live database on 29 December 2026, after the owner approved it.
 --
 -- What it does: replaces five database functions. It changes no tables, no records, no commission rates and no prices.
 --   1. A membership payment only extends benefits if the money is still with TaskMate. A late "invoice paid" message for a
@@ -7,11 +7,7 @@
 --   3. If a refund of a membership payment is refused by the bank, the payment shows as paid again, so the records are right.
 --   4. The Admin overview also counts refunds that a bank refused, so they are not missed.
 --   5. A suspended administrator loses administrator access. Today suspension does not stop them.
--- If you do not run it: the website still works. The payment code already corrects 1 and 2 a moment later by asking Stripe.
---    This makes the database refuse them outright, so there are two locks instead of one.
--- Before running it: make a backup. See docs/database.md.
--- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
--- How to undo it: run undo/1_payment_safety_undo.sql.
+-- How to undo it: run needs-approval/undo/1_payment_safety_undo.sql.
 
 begin;
 

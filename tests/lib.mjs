@@ -121,42 +121,65 @@ export async function worker(fullName = 'Wren Worker', nth = 0) {
     [person.id, found.at(-1)])
   return { ...person, account: found.at(-1) }
 }
-const STEPS = ['pending', 'confirmed', 'in_progress', 'awaiting', 'completed']
-/** Takes a job through the real steps, as the customer and worker, up to the stage asked for. */
-export async function booking(customer, person, cents, upto = 'completed') {
+/** The booking fee for each job price, written out again here so a mistake in the database is noticed. */
+export const feeFor = (cents) => [[30000, 4796], [25000, 3996], [20000, 3196], [15000, 2396], [10000, 1596], [5000, 1196], [0, 796]].find(([from]) => cents >= from)[1]
+export const service = createClient(API, anon, { global: { headers: { Authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY } }, auth: { persistSession: false } })
+export const server = async (fn, args) => rpc({ db: service }, fn, args)
+export async function openJob(customer, cents) {
   const { data, error } = await customer.db.from('jobs').insert({ title: 'Repair a garden fence', description: 'Replace four broken palings please', category: 'Handyman',
     suburb: 'Ipswich', state: 'QLD', budget_cents: cents }).select('id').single()
   if (error) throw new Error('job: ' + error.message)
-  const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: cents, p_message: 'I can do this on Friday' })
-  const fee = Math.max(200, Math.round(cents * 0.03))
-  const id = await rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: cents + fee })
+  return data.id
+}
+const STEPS = ['unpaid', 'pending', 'confirmed', 'in_progress', 'awaiting', 'completed']
+/**
+ * Takes a job through the real steps, as the customer and worker, up to the stage asked for.
+ * With a test card the payment is really made in Stripe. Without one it is only written down, which is quicker.
+ */
+export async function booking(customer, person, cents, upto = 'completed', card = null) {
+  if (!person.account) await q("insert into stripe_accounts (worker_id, stripe_account_id, payouts_enabled, details_submitted, livemode) values ($1::uuid, 'acct_local_' || ($1::uuid)::text, true, true, false) on conflict do nothing", [person.id])
+  const job = await openJob(customer, cents)
+  const quote = await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: cents, p_message: 'I can do this on Friday' })
+  const fee = (await rpc(customer, 'job_quotes', { p_job: job })).find((x) => x.id === quote).booking_fee_cents
+  const id = await rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: cents + fee }), b = { id, job, quote, fee }
   const until = STEPS.indexOf(upto)
-  if (until >= 1) await rpc(person, 'respond_to_booking', { p_booking: id, p_accept: true })
-  if (until >= 2) await rpc(person, 'start_booking', { p_booking: id })
-  if (until >= 3) await rpc(person, 'mark_booking_done', { p_booking: id })
-  if (until >= 4) await rpc(customer, 'confirm_booking_done', { p_booking: id })
-  return { id, job: data.id, quote, fee }
+  if (until >= 1 && card) {
+    Object.assign(b, await cardPayment(b, card))
+    const answer = await hook(b.message)
+    if (answer !== '200 OK') throw new Error('payment was not recorded: ' + answer)
+  } else if (until >= 1) {
+    await server('svc_record_job_payment', { p_payment: (await payment(b)).id, p_intent: 'pi_local_' + id, p_charge: 'ch_local_' + id, p_amount: cents + fee, p_fee: 100, p_transfer: null, p_receipt: null, p_livemode: false })
+  }
+  if (until >= 2) await rpc(person, 'respond_to_booking', { p_booking: id, p_accept: true })
+  if (until >= 3) await rpc(person, 'start_booking', { p_booking: id })
+  if (until >= 4) await rpc(person, 'mark_booking_done', { p_booking: id })
+  if (until >= 5) await rpc(customer, 'confirm_booking_done', { p_booking: id })
+  return b
 }
 export const payment = (b) => one('select * from payments where booking_id = $1', [b.id])
 
 const event = (type, object) => ({ id: 'evt_local_' + crypto.randomUUID(), object: 'event', type, livemode: false, created: Math.floor(Date.now() / 1000), data: { object } })
-/** A real test card payment with the same details as TaskMate's checkout, without opening a browser. Returns the message Stripe would send. */
-export async function cardPayment(b, person, method = 'pm_card_visa', capture = 'automatic') {
+/**
+ * A real test card payment with the same details as TaskMate's checkout, without opening a browser. Returns the message Stripe would send.
+ * "sendTo" pays the way the website did before customers paid up front, when the worker was sent their share in the same step.
+ */
+export async function cardPayment(b, method = 'pm_card_visa', { sendTo = null, capture = 'automatic' } = {}) {
   const p = await payment(b)
   const metadata = { taskmate: 'job', payment_id: p.id, booking_id: b.id }
   const intent = await stripe.paymentIntents.create({
     amount: p.amount_cents + p.booking_fee_cents, currency: 'aud', payment_method: method, confirm: true, metadata, capture_method: capture,
-    automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, transfer_data: { destination: person.account, amount: p.worker_payout_cents }, transfer_group: 'taskmate_' + p.id,
+    automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, transfer_group: 'taskmate_' + p.id,
+    ...(sendTo && { transfer_data: { destination: sendTo.account, amount: p.worker_payout_cents } }),
   })
   return { intent: intent.id, message: event('checkout.session.completed', { id: 'cs_test_local', object: 'checkout.session', payment_intent: intent.id, payment_status: 'paid',
     currency: 'aud', amount_total: intent.amount, metadata, livemode: false }) }
 }
-export async function paidJob(customer, person, cents, method) {
-  const b = await booking(customer, person, cents)
-  const { intent, message } = await cardPayment(b, person, method)
-  const answer = await hook(message)
-  if (answer !== '200 OK') throw new Error('payment was not recorded: ' + answer)
-  return { ...b, intent, message, payment: (await payment(b)).id }
+export const settle = (person, b) => call('settle-job', person, { bookingId: b.id })
+/** Paid, done, confirmed, and the worker has been sent their share. */
+export async function paidJob(customer, person, cents, method = 'pm_card_visa') {
+  const b = await booking(customer, person, cents, 'completed', method)
+  await settle(customer, b)
+  return { ...b, payment: (await payment(b)).id }
 }
 
 const START = Math.floor(Date.now() / 1000) - 5
