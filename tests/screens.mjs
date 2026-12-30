@@ -180,7 +180,6 @@ await main({
     }))
   },
 
-  /** What everyone sees while live payments are switched off, as they are on the real website. */
   /** Customer Plus from joining to booking without a fee, cancelling and suspension, and what everyone sees while the fixed fees are off. */
   async plusPages() {
     const { pay, store } = await import('./fake-stripe.mjs')
@@ -258,6 +257,7 @@ await main({
     eq('Customer Plus stopped, Gold untouched', await q('select product p, cancel_at_period_end e from professional_subscriptions order by product'), [{ p: 'customer_plus', e: true }, { p: 'worker_gold', e: false }])
   },
 
+  /** What everyone sees while live payments are switched off, as they are on the real website. */
   async paymentsClosed() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
     await booking(customer, person, 2000, 'unpaid')

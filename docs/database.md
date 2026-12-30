@@ -9,7 +9,7 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 | `supabase/baseline/` | The first tables, which were made by hand before TaskMate used migration files. Already live. |
 | `supabase/migrations/` | Every change since, in date order. All are live. |
 | `supabase/applied/` | Two changes run by hand on 24 December 2026, and how to undo them. |
-| `supabase/needs-approval/` | Changes that are written and tested but **not run**. `undo/` has the reverse of each one. |
+| `supabase/needs-approval/` | `6_pay_first.sql`, written and tested but **not run**, and `2_and_3_together.sql`, which has been run. `undo/` has the reverse of each change. |
 
 `tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
 
@@ -48,7 +48,16 @@ netlify blobs:get database-backups NAME.zip --output NAME.zip
 
 ## The waiting change
 
-One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **Run it before publishing the website that goes with it.** The website from before it keeps working after it, so there is no rush between the two steps. If the new website is published first, nothing breaks and nobody is charged, but quotes cannot be booked until the file has been run.
+One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **It has to be run before the website that goes with it is published.** The website from before it keeps working after it, so there is no rush between the two steps.
+
+**On 30 December 2026 the website was published first.** The live database's list of changes did not have this file yet. Until it is run, this is what happens. It was tried on a throwaway copy of the live structure:
+
+- Customers cannot accept a quote or pay for a job that is already finished.
+- Refunds from Admin fail, and so does the payment check in Admin > Settings.
+- Stripe's messages about job payments are answered with an error. A payment is still recorded, but a worker's share is not taken back after a refund or chargeback. Stripe keeps sending the messages for a few days, and can switch off a webhook that keeps failing.
+- No worker is sent money by the new website, because the step that releases it is not there.
+
+Either run the file, or publish the deploy from before it until you are ready to. **Running it can also start real charges:** if live keys are set and every Stripe check passes, the hourly check then opens live payments by itself. See "Turning on live payments" in `README.md`.
 
 1. Supabase > SQL Editor > paste the whole file > Run. It is one step: if any line fails, nothing changes. It says DONE at the end. If it says ALREADY DONE, it was run before.
 2. Open the website, log in, and open Admin > Overview.
