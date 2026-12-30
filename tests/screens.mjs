@@ -1,6 +1,7 @@
 // Opens the real pages in a browser, on a computer-sized and a phone-sized screen, against the throwaway database.
 import fs from 'node:fs'
 import path from 'node:path'
+if (process.argv[2] === 'plusPages') await import('./fake-stripe.mjs') // This scenario needs no Stripe key.
 import { chromium } from 'playwright'
 import { admin, API, atEnd, booking, call, check, deliver, eq, main, one, paidJob, payment, q, stripe, user, worker } from './lib.mjs'
 
@@ -102,6 +103,92 @@ await main({
     }))
   },
 
+  /** The fixed fees and Customer Plus, from the price table to joining, booking without a fee and cancelling. */
+  async plusPages() {
+    const { pay, store } = await import('./fake-stripe.mjs')
+    const customer = await user('Pia Plus'), person = await user('Wren Worker'), boss = await admin()
+    await q("insert into stripe_accounts (worker_id, stripe_account_id, payouts_enabled, details_submitted, livemode) values ($1, 'acct_screen', true, true, false)", [person.id])
+    await shows('before the switch, pages still show 3%', await open(null, '/'), 'computer', /3% of the job price, minimum \$2/)
+    const settings = await open(boss, '/admin.html#settings')
+    await settings.waitText(/Customer booking fees/)
+    await shows('and so does Admin', settings, 'computer', /3% of the job price/, /switch on by themselves/)
+    await q('update platform_settings set fixed_booking_fees = true')
+    const TABLE = [/Under \$50\s+\$7\.96/, /\$50 to \$99\.99\s+\$11\.96/, /\$100 to \$149\.99\s+\$15\.96/, /\$150 to \$199\.99\s+\$23\.96/, /\$200 to \$249\.99\s+\$31\.96/, /\$250 to \$299\.99\s+\$39\.96/, /\$300 or more\s+\$47\.96/]
+    await booking(customer, person, 50000)
+    await Promise.all(['computer', 'phone'].map(async (size) => {
+      const home = await open(null, '/', size)
+      await shows('home shows the new fee range', home, size, /\$7\.96 to \$47\.96, depending on the job price/)
+      check(`and no longer says 3% (${size})`, !/\b3%/.test(await home.text()))
+      const page = await open(null, '/#plus', size)
+      await shows('a visitor sees the fee table and $80 a year', page, size, /\$80\s+AUD per year/, /Create a free account/, ...TABLE)
+      await page.shot('plus-visitor')
+      await shows('the terms have the same fees', await open(null, '/terms', size), size, /\$80 AUD a year/, ...TABLE)
+      await shows('$500 job: $47.96 fee, $547.96 total', await open(customer, '/#bookings/customer', size), size, /\$547\.96/, /\$47\.96/)
+      const post = await open(customer, '/#post', size)
+      for (const [price, total] of [['49', '56.96'], ['50', '61.96'], ['299', '338.96'], ['300', '347.96']]) {
+        await post.page.fill('#budget', price)
+        check(`posting a $${price} job shows $${total} in total (${size})`, (await post.text()).includes(`you would pay $${total} in total`), (await post.text()).match(/you would pay.*/)?.[0])
+      }
+      check(`a customer is offered Customer Plus (${size})`, /Join Customer Plus/.test(await (await open(customer, '/#plus', size)).text()))
+    }))
+
+    // Join, the way a customer does.
+    const view = await open(customer, '/#plus')
+    await view.page.route('https://checkout.stripe.com/**', (route) => route.fulfill({ body: '<h1>Stripe</h1>', contentType: 'text/html' }))
+    await view.page.locator('[data-action="askJoinPlus"]').click()
+    check('the window says $80, yearly, and how to cancel', /\$80 AUD per year, charged now and every year until you cancel/.test(await view.text()), (await view.text()).slice(-500))
+    await view.page.locator('[data-action="joinPlus"]').click()
+    await view.page.waitForURL(/checkout\.stripe\.com/)
+    const { sub } = pay(store.sessions[0])
+    const back = await open(customer, '/?membership=success#plus')
+    check('coming back from Stripe confirms it', await back.waitText(/Welcome to Customer Plus/), (await back.text()).slice(0, 400))
+    await Promise.all(['computer', 'phone'].map(async (size) => {
+      const page = await open(customer, '/#plus', size)
+      await shows('a member sees it is active, when it renews and the payment', page, size, /membership is active/, /It renews on/, /Cancel membership/, /\$80/, /Invoice/)
+      await page.shot('plus-member')
+      const post = await open(customer, '/#post', size)
+      await post.page.fill('#budget', '500')
+      await shows('a member sees no booking fee when posting', post, size, /With Customer Plus there is no booking fee\. At this price you would pay \$500 in total/)
+      await shows('Gold is not affected', await open(customer, '/#membership', size), size, /Choose monthly/)
+    }))
+
+    // Accept a quote without a fee.
+    const { data } = await customer.db.from('jobs').insert({ title: 'Mow the back lawn', description: 'About 200 square metres', category: 'Gardening', suburb: 'Ipswich', state: 'QLD', budget_cents: 8000 }).select('id').single()
+    await person.db.rpc('submit_quote', { p_job: data.id, p_amount_cents: 8000, p_message: 'I can do this on Friday' })
+    const quotes = await open(customer, `/#job/${data.id}`)
+    quotes.problems.splice(0, Infinity, ...quotes.problems.filter((p) => !/storage\/v1\/object\/list/.test(p))) // The test database has no photo storage.
+    await shows('the quote shows no booking fee', quotes, 'computer', /no booking fee with Customer Plus/)
+    await quotes.page.locator('[data-action="askAcceptQuote"]').click()
+    check('and so does accepting it', /You have Customer Plus, so there is no booking fee/.test(await quotes.text()) && /Accept for \$80/.test(await quotes.text()))
+    await quotes.page.locator('[data-action="acceptQuote"]').click()
+    check('the job is booked', await quotes.waitText(/Quote accepted/), (await quotes.text()).slice(0, 300))
+    eq('with no fee', (await one('select booking_fee_cents f from bookings where job_id = $1', [data.id])).f, 0)
+
+    const cancel = await open(customer, '/#plus')
+    await cancel.page.locator('[data-action="askCancelMembership"]').click()
+    check('cancelling explains the paid year is kept', /until the end of the year you have paid for/.test(await cancel.text()))
+    await cancel.page.locator('[data-action="cancelMembership"]').click()
+    check('cancelled', await cancel.waitText(/Your membership will not renew/), (await cancel.text()).slice(0, 300))
+    eq('Stripe agrees', sub.cancel_at_period_end, true)
+    await cancel.page.locator('[data-action="resumeMembership"]').click()
+    check('and turned back on', await cancel.waitText(/will keep renewing/), (await cancel.text()).slice(0, 300))
+    await member(customer, 'active')
+    await Promise.all(['computer', 'phone'].map(async (size) => {
+      for (const [tab, ...patterns] of [['accounts', /Customer Plus, annual/, /Gold, monthly/], ['memberships', /Customer Plus, annual/, /Gold, monthly/], ['membership_payments', /Customer Plus, annual/], ['overview', /Customer Plus\s+1/], ['settings', /\$47\.96/]]) {
+        const list = await open(boss, '/admin.html#' + tab, size)
+        await list.waitText(patterns[0])
+        await shows(`Admin ${tab}`, list, size, ...patterns)
+      }
+    }))
+    await q('update profiles set suspended_at = now() where id = $1', [customer.id])
+    const stopped = await open(customer, '/', 'phone')
+    await shows('a suspended member can cancel either one', stopped, 'phone', /Your Customer Plus membership/, /Your Professional Gold membership/)
+    await stopped.page.locator('[data-action="askCancelMembership"][data-product="customer_plus"]').click()
+    await stopped.page.locator('[data-action="cancelMembership"]').click()
+    check('and it cancels the right one', await stopped.waitText(/Your membership will not renew/), (await stopped.text()).slice(0, 300))
+    eq('Customer Plus stopped, Gold untouched', await q('select product p, cancel_at_period_end e from professional_subscriptions order by product'), [{ p: 'customer_plus', e: true }, { p: 'worker_gold', e: false }])
+  },
+
   async memberships() {
     const [active, late, suspended, stopped] = await Promise.all(['Amy Active', 'Lou Late', 'Sid Suspended', 'Stu Stopped'].map((n) => user(n)))
     await member(active, 'active'); await member(late, 'past_due'); await member(suspended, 'active'); await member(stopped, 'active', true)
@@ -123,7 +210,7 @@ await main({
       await list.shot('admin-memberships')
       const accounts = await open(boss, '/admin.html#accounts', size)
       await accounts.waitText(/Sid Suspended/)
-      await shows('Admin accounts show the membership', accounts, size, /GOLD MEMBERSHIP/i, /Payment overdue/, /Renews/)
+      await shows('Admin accounts show the membership', accounts, size, /MEMBERSHIPS/i, /Payment overdue/, /Renews/)
       await accounts.shot('admin-accounts')
     }))
   },

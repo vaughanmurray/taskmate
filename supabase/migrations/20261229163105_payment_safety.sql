@@ -1,4 +1,4 @@
--- FOR APPROVAL. This file has NOT been run. It sits outside supabase/migrations so nothing runs it automatically.
+-- LIVE since 30 December 2026 (Brisbane time). Kept exactly as it was run, apart from this line. Notes below were written before that.
 --
 -- What it does: replaces five database functions. It changes no tables, no records, no commission rates and no prices.
 --   1. A membership payment only extends benefits if the money is still with TaskMate. A late "invoice paid" message for a

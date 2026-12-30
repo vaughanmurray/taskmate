@@ -20,7 +20,8 @@ async function as(person, text, values) {
 await main({
   async commissionRules() {
     const customer = await user('Casey Customer')
-    eq('booking fee is 3%, minimum $2', (await visitor.db.rpc('pricing')).data, { min_job_cents: 2000, booking_fee_bps: 300, booking_fee_min_cents: 200 })
+    const { fees, ...pricing } = (await visitor.db.rpc('pricing')).data
+    eq('booking fee is 3%, minimum $2, until the fixed fees are switched on', [pricing, fees ?? null], [{ min_job_cents: 2000, booking_fee_bps: 300, booking_fee_min_cents: 200 }, null])
     eq('tier rates', (await q('select code, commission_bps from achievement_tiers order by rank').catch(() => q('select name as code, commission_bps from achievement_tiers order by rank'))).map((t) => t.commission_bps), [1800, 1600, 1400, 1190])
     for (const [rank, name, bps] of [[1, 'Bronze', 1800], [2, 'Silver', 1600], [3, 'Gold', 1400], [4, 'Platinum', 1190]]) {
       const person = await user(`Tier ${name}worker`)

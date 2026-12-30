@@ -11,7 +11,7 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 | `supabase/applied/` | Two changes run by hand on 24 December 2026, and how to undo them. |
 | `supabase/needs-approval/` | Changes that are written and tested but **not run**. `undo/` has the reverse of each one. |
 
-`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences.
+`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. Three changes have gone live since (`payment_safety`, `gold_membership_protection` and `fixed_booking_fees_and_customer_plus`). Their functions and permissions were compared too. `backup_20261229` is a copy of every table from before the last two. It holds personal details, so delete it once launch is settled.
 
 ## Rebuilding after a disaster
 
@@ -37,20 +37,22 @@ supabase db dump --db-url "CONNECTION_STRING" -f data.sql --use-copy --data-only
 
 ## Running a waiting change
 
-Do one file at a time, in number order, at a quiet time.
+Two changes are waiting: 2 and 3. `2_and_3_together.sql` is both in one, with a check that it is the right project. Run that one, or 2 and then 3. Never run 3 before 2: photo uploads would stop working.
+
+The update 5 that was made on 30 December 2026 is not the one from the lost file `taskmate-updates-2-to-5.sql`. If that file turns up, do not run its update 5.
 
 1. Make a backup (above).
 2. Supabase > SQL Editor > paste the whole file > Run. Each file runs as one step: if any line fails, nothing changes.
 3. Open the website, log in, open Admin > Overview, and open one worker document.
 4. If anything is wrong, run the matching file in `undo/`. None of these changes touch records, so undoing loses nothing.
-5. Move the file to `supabase/migrations/` with the date in front, so the repository matches the live database.
+5. Delete `2_and_3_together.sql`. Move the file you ran to `supabase/migrations/` with the date in front, so the repository matches the live database.
 
 The website works before and after each file, so they can be run before or after the website is published.
 
 ## Rollback
 
 - **Website:** publish the previous deploy in Netlify. The older website works with the updated database.
-- **Database:** run the matching `undo/` file, newest first. This was tested: after all three undo files the database was identical to the live one.
+- **Database:** run the matching `undo/` file, newest first. This was tested for 1 to 4: the database was identical to how it started. The undo file for 5 only puts the 3% fee back. Customer Plus stays, because people may have paid for it.
 - **Records:** restore from the backup. Only do this if records were damaged, because anything newer than the backup is lost. Compare with Stripe afterwards; the hourly check records payments from the last 7 days again on its own.
 
 ## Tests
@@ -64,6 +66,7 @@ npm install && cd tests && npm install && npx playwright install chromium
 STRIPE_TEST_KEY=sk_test_… TEST_POSTGRES=postgres://postgres@127.0.0.1:54321/ POSTGREST=/path/to/postgrest node run.mjs
 node run.mjs --before-approval     # the database without the waiting changes
 node run.mjs jobs:refunds          # one scenario
+node run.mjs database plus          # needs no real Stripe key: any text starting with sk_test_ will do
 ```
 
 Everything takes about three minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried.

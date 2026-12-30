@@ -1,10 +1,11 @@
-// The commission rate when a grace period ends, before and after supabase/needs-approval/4_gold_membership_protection.sql.
+// The commission rate when a grace period ends, before and after the migration gold_membership_protection.
 // Uses its own throwaway database, which it changes itself. Run "node run.mjs database" once first, then:
 //   node --experimental-transform-types --no-warnings grace.mjs timing
 import fs from 'node:fs'
 import { admin, booking, eq, main, one, payment, q, rpc, sql, user } from './lib.mjs'
 
-const file = (name) => fs.readFileSync(new URL(`../supabase/needs-approval/${name}.sql`, import.meta.url), 'utf8')
+const file = (name) => fs.readFileSync(new URL(`../supabase/${name}.sql`, import.meta.url), 'utf8')
+const UNDO = 'needs-approval/undo/4_gold_membership_protection_undo'
 const functions = async () => (await q("select oid::regprocedure::text as name, md5(prosrc) as body from pg_proc where pronamespace in ('public'::regnamespace, 'private'::regnamespace) order by 1"))
 
 await main({
@@ -16,11 +17,12 @@ await main({
       on conflict (worker_id) do update set tier_rank = 4, grace_started_at = excluded.grace_started_at, grace_ends_at = excluded.grace_ends_at`, [person.id, ends])
     const charged = async (person) => (await payment(await booking(customer, person, 10000))).commission_rate_bps
 
+    await sql.query(file(UNDO)) // It is live now, so take it out first.
     const before = await functions()
     await platinum(member, '-1 hour')
     eq('without the change, the first job after the grace period keeps the old rate', await charged(member), 1190)
 
-    await sql.query(file('4_gold_membership_protection'))
+    await sql.query(file('migrations/20261229230600_gold_membership_protection'))
     for (const [name, person, after] of [['paid Gold member', member, 1400], ['non-member', free, 1800]]) {
       await platinum(person, '1 hour')
       eq(`${name}: Platinum rate during the grace period`, await charged(person), 1190)
@@ -39,7 +41,7 @@ await main({
       eq(`${name}: right rate when a dispute is resolved after the grace period`, (await payment(disputed)).commission_rate_bps, after)
     }
 
-    await sql.query(file('undo/4_gold_membership_protection_undo'))
+    await sql.query(file(UNDO))
     eq('the undo file puts every function back exactly', await functions(), before)
   },
 })

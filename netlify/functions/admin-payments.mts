@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import Stripe from 'stripe'
 import { database, endpoint, HttpError, requireAdmin, run, stripeClient } from '../lib/server.mts'
 import { EVENTS } from '../lib/events.mts'
-import { PLANS, PRODUCT_NAME, stopRenewal, stopRenewals } from '../lib/membership.mts'
+import { membershipOf, MEMBERSHIPS, stopRenewal, stopRenewals } from '../lib/membership.mts'
 import { catchUp } from '../lib/payments.mts'
 
 async function readiness(stripe: Stripe, livemode: boolean) {
@@ -117,7 +117,7 @@ export default endpoint(async (req, context) => {
     case 'status': {
       const [ready, prices, products, settings, lastEvent] = await Promise.all([
         readiness(stripe, livemode),
-        stripe.prices.list({ lookup_keys: Object.values(PLANS).map((p) => p.lookupKey), active: true }),
+        stripe.prices.list({ lookup_keys: Object.values(MEMBERSHIPS.professional_gold.plans).map((p) => p.lookupKey), active: true }),
         stripe.products.list({ active: true, limit: 100 }),
         run(db.from('platform_settings').select('stripe_livemode').single()),
         // Events are only saved after their signature is checked, so one here proves the webhook and its secret work.
@@ -128,7 +128,7 @@ export default endpoint(async (req, context) => {
         recordsLivemode: settings.stripe_livemode,
         lastEvent,
         prices: prices.data.map((p) => ({ amount: p.unit_amount, interval: p.recurring?.interval })),
-        otherProducts: products.data.filter((p) => p.name !== PRODUCT_NAME && !/^TaskMate (job:|booking fee)/.test(p.name)).map((p) => p.name),
+        otherProducts: products.data.filter((p) => !membershipOf(p.metadata) && !/^TaskMate (job:|booking fee)/.test(p.name)).map((p) => p.name),
       }
     }
     case 'use-current-mode': {

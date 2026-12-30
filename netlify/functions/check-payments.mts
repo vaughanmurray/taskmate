@@ -40,6 +40,9 @@ export default async (_req: Request, context: Context) => {
     return next
   }
 
+  // Switches the fixed booking fees on once, now that the website showing them is published. After that it does nothing.
+  await attempt('booking fees', () => run(db.rpc('svc_use_fixed_fees')))
+
   // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
   const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, hasTime))
 

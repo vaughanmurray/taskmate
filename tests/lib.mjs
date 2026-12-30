@@ -128,7 +128,7 @@ export async function booking(customer, person, cents, upto = 'completed') {
     suburb: 'Ipswich', state: 'QLD', budget_cents: cents }).select('id').single()
   if (error) throw new Error('job: ' + error.message)
   const quote = await rpc(person, 'submit_quote', { p_job: data.id, p_amount_cents: cents, p_message: 'I can do this on Friday' })
-  const fee = Math.max(200, Math.round(cents * 0.03))
+  const fee = (await rpc(customer, 'job_quotes', { p_job: data.id })).find((x) => x.id === quote).booking_fee_cents // What the customer is shown.
   const id = await rpc(customer, 'book_quote', { p_quote: quote, p_total_cents: cents + fee })
   const until = STEPS.indexOf(upto)
   if (until >= 1) await rpc(person, 'respond_to_booking', { p_booking: id, p_accept: true })
