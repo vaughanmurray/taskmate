@@ -62,6 +62,7 @@ export async function api(path, body = {}) {
  } catch {
   throw new Error('We could not reach TaskMate. Check your internet connection and try again.');
  }
+ if (response.status === 429) throw new Error('Too many attempts. Please wait a minute and try again.');
  const result = await response.json().catch(() => ({}));
  if (!response.ok) throw new Error(result.error || 'Something went wrong. Please try again.');
  return result;

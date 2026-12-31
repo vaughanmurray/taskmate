@@ -106,4 +106,8 @@ export default endpoint(async (req) => {
   return { url: session.url }
 })
 
-export const config: Config = { path: '/api/jobs/pay', method: 'POST' }
+export const config: Config = {
+  path: '/api/jobs/pay', method: 'POST',
+  // Stops one address from opening checkouts over and over. The Netlify plan allows two of these rules, and the other is on the memberships endpoint.
+  rateLimit: { windowLimit: 30, windowSize: 60, aggregateBy: ['ip', 'domain'] },
+}

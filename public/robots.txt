@@ -1,2 +1,4 @@
 User-agent: *
 Disallow: /admin
+
+Sitemap: https://taskmate-8ege.netlify.app/sitemap.xml

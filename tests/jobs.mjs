@@ -268,7 +268,7 @@ await main({
     const job = await paidJob(customer, person, 10000, 'pm_card_refundFail'), id = job.payment
     const first = await refund(boss, { paymentId: id })
     console.log('INFO first answer', JSON.stringify(first))
-    const failed = await deliver(job.intent, ['refund.failed'], 1, 200)
+    const failed = await deliver(job.intent, ['refund.failed'], 1, 330) // Stripe has taken from 2 to 4.5 minutes to refuse one
     check('Stripe reports the refund failed', failed.answers.length >= 1 && failed.answers.every((a) => a === '200 OK'), failed.answers)
     let s = await state(id)
     eq('the record and the worker’s share are put back', [s.rc, s.refund_status, s.sent, s.status], [0, 'none', 8200, 'paid'])
@@ -504,9 +504,10 @@ await main({
     console.log(`INFO ${seconds.toFixed(1)}s, ${60 - left} of 60 accounts reached`)
     check('it finishes well inside Netlify’s 30 seconds', seconds < 26, seconds)
     await q("update stripe_accounts set updated_at = now() - interval '2 hours'")
-    const quiet = await hourly()
+    // Between 17:00 and 18:00 UTC it also looks back over a week of messages and a month of memberships, which this busy sandbox has many of.
+    const daily = new Date().getUTCHours() === 17, quiet = await hourly()
     console.log(`INFO a quiet hour takes ${quiet.toFixed(1)}s`)
-    check('a quiet hour is quick', quiet < 10, quiet)
+    check('a quiet hour is quick', quiet < (daily ? 20 : 10), quiet)
     await stripe.checkout.sessions.expire(url.match(/cs_test_\w+/)[0]).catch(() => {})
     await sleep(0)
   },

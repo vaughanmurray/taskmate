@@ -7,6 +7,8 @@ import { syncBuiltinESMExports } from 'node:module'
 const now = () => Math.floor(Date.now() / 1000)
 const YEAR = 365 * 86400
 export const store = { customers: [], products: [], prices: [], sessions: [], subs: [], invoices: [], intents: [], charges: [], transfers: [], reversals: [], refunds: [], requests: [] }
+/** Messages that never arrived, and how long Stripe takes to answer about each one. */
+export const backlog = { events: [], ms: 0 }
 const all = Object.values(store).filter((list) => list !== store.requests)
 let last = 0
 const add = (list, prefix, object, fields) => { const made = { id: `${prefix}_fake_${++last}`, object, created: now(), livemode: false, metadata: {}, ...fields }; store[list].unshift(made); return made }
@@ -96,7 +98,7 @@ const ROUTES = [
   ['GET /v1/invoice_payments', (b) => page([{ status: find(b.invoice).status === 'paid' ? 'paid' : 'open', payment: { payment_intent: find(b.invoice).intent } }])],
   ['GET /v1/payment_intents/:id', (b, id) => charged(find(id))],
   ['GET /v1/disputes', () => page([])],
-  ['GET /v1/events', () => page([])],
+  ['GET /v1/events', () => page(backlog.events)],
   ['GET /v1/payouts', () => page([])],
   ['GET /v1/transfers', (b) => page(store.transfers.filter((t) => t.transfer_group === b.transfer_group))],
   ['POST /v1/transfers', (b) => {
@@ -137,6 +139,7 @@ const server = http.createServer(async (req, res) => {
   store.requests.push({ method: req.method, path: url.pathname, body })
   const named = key && key.startsWith('taskmate')
   if (named && repeated.has(key)) return send(200, repeated.get(key))
+  if (backlog.ms && req.method === 'GET' && url.pathname.startsWith('/v1/subscriptions/')) await new Promise((done) => setTimeout(done, backlog.ms))
   const route = ROUTES.find((r) => r.method === req.method && r.path.test(url.pathname))
   if (!route) return send(501, { error: { message: `The stand-in does not know ${req.method} ${url.pathname}` } })
   try {
