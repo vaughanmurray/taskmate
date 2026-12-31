@@ -8,7 +8,8 @@
 --      or a reported problem is settled, and every other condition in private.payout_block is met.
 --   2. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
 --   3. A lock on live payments that administrators can close and open again in Admin > Settings.
---      This update leaves it CLOSED. Nobody can be charged until an administrator opens it there.
+--      This update does not open it, because SQL cannot ask Stripe anything. The published website opens it once, at its next hourly
+--      check, when Stripe has passed every check. An administrator can open it sooner in Admin > Settings, after the same checks.
 --   4. Administrators can hold a payout, confirm a job for a customer who stopped answering, change the booking fees and see reports.
 --   5. A permanent history of every payment: who did what, and what Stripe confirmed. Nobody can edit it, and only administrators can read it.
 --      The database also refuses to release a worker's share before the job is confirmed done, whatever the website asks.
@@ -78,8 +79,8 @@ alter table public.payments
   add column refund_due text check (refund_due in ('job','all')),
   add constraint payments_release_needs_payment check (released_at is null or status = 'paid');
 create index payments_to_settle_idx on public.payments (livemode) where status = 'paid' and (released_at is null or refund_due is not null);
--- Until now every worker was sent their share in the same step as the payment.
-update public.payments set released_at = coalesce(paid_at, now()) where status = 'paid';
+-- Until now every worker was sent their share in the same step as the payment. Only a payment with a Stripe transfer counts as released.
+update public.payments set released_at = coalesce(paid_at, now()) where status = 'paid' and stripe_transfer_id is not null;
 
 -- Customers now pay before the work, so a job counts from when it was both paid and confirmed done.
 select pg_temp.patch('private.worker_stats(uuid)', 'and p.paid_at > now()', 'and greatest(p.paid_at, b.completed_at) > now()');
@@ -339,7 +340,7 @@ begin
   perform private.require_service();
   if not exists (select 1 from public.admin_users where user_id = p_admin) then raise exception 'Administrator access required.'; end if;
   update public.platform_settings set live_approved_at = case when p_on then now() end, live_approved_by = case when p_on then p_admin end,
-    pay_first_at = case when p_on then coalesce(pay_first_at, now()) else pay_first_at end, updated_at = now();
+    pay_first_at = case when p_on then coalesce(pay_first_at, now()) else pay_first_at end, updated_at = now() where id;
   insert into public.admin_audit_log (admin_id, action, details)
     values (p_admin, case when p_on then 'approve_live_payments' else 'pause_live_payments' end, jsonb_build_object('note', p_note));
 end $$;
@@ -405,7 +406,7 @@ begin
   if (select count(distinct min_cents) from jsonb_to_recordset(p_fees) x(min_cents integer)) <> jsonb_array_length(p_fees) then raise exception 'Two brackets start at the same price.'; end if;
   select booking_fees into v_old from public.platform_settings for update;
   update public.platform_settings set updated_at = now(), booking_fees = (select jsonb_agg(jsonb_build_object('min_cents', min_cents, 'fee_cents', fee_cents) order by min_cents)
-    from jsonb_to_recordset(p_fees) x(min_cents integer, fee_cents integer));
+    from jsonb_to_recordset(p_fees) x(min_cents integer, fee_cents integer)) where id;
   perform private.log_admin('change_booking_fees', null, jsonb_build_object('note', btrim(p_note), 'before', v_old, 'after', p_fees));
 end $$;
 
@@ -707,10 +708,6 @@ drop policy if exists "Users update own profile" on public.profiles;
 drop policy if exists "Profiles are readable by authenticated users" on public.profiles;
 drop policy if exists "Workers can submit their own quotes" on public.quotes;
 drop policy if exists "Customers can request bookings" on public.bookings;
-
--- Keeps live payments PAUSED after this update. Without this line the hourly check opens them by itself.
--- Only an administrator can open them, in Admin > Settings.
-update public.platform_settings set pay_first_at = now() where pay_first_at is null;
 
 notify pgrst, 'reload schema';
 commit;

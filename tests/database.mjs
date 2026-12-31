@@ -269,6 +269,53 @@ await main({
     eq('the server key cannot be used by a member', (await customer.db.rpc('svc_money_due', { p_livemode: true })).error?.code, '42501')
   },
 
+  /** At launch the website opens live payments by itself, but only after Stripe has passed every check, and it never undoes a pause. */
+  async launch() {
+    const { EVENTS } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/events.mts`)
+    const { startPayFirst } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/readiness.mts`)
+    const { requirePaymentsOpen } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/server.mts`)
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
+    const job = await openJob(customer, 20000)
+    const quote = await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: 20000, p_message: 'I can do this one' })
+    await q("insert into stripe_accounts (worker_id, stripe_account_id, payouts_enabled, details_submitted, livemode) values ($1, 'acct_local', true, true, true)", [person.id])
+    await q('update platform_settings set stripe_livemode = true')
+    const state = () => one('select pay_first_at is not null as started, live_approved_at is not null as open from platform_settings')
+    const open = () => requirePaymentsOpen(service, true).then(() => true, () => false)
+    // Stands in for the live Stripe account, so each check can fail on its own.
+    const account = (wrong = {}) => ({
+      accounts: { retrieve: async () => ({ id: 'acct_x', charges_enabled: wrong.charges ?? true, payouts_enabled: wrong.payouts ?? true, requirements: {}, settings: { dashboard: {} } }) },
+      webhookEndpoints: { list: async () => ({ data: wrong.webhook === 'none' ? [] : [{ url: 'https://www.example.com/api/stripe/webhook', status: wrong.webhook ?? 'enabled', enabled_events: wrong.events ?? EVENTS }] }) },
+      v2: { core: { accounts: { list: async () => { if (wrong.connect) throw new Error('Connect is off'); return { data: [] } } } } },
+      balance: { retrieve: async () => ({ available: [], pending: [] }) },
+      balanceSettings: { retrieve: async () => ({ payments: { payouts: { schedule: { interval: wrong.schedule ?? 'manual' } } } }) },
+    })
+    eq('the update itself opens nothing', [await state(), await open()], [{ started: false, open: false }, false])
+    for (const [what, wrong] of Object.entries({ 'charges are off': { charges: false }, 'payouts are off': { payouts: false }, 'Connect is off': { connect: true }, 'there is no webhook': { webhook: 'none' },
+      'the webhook is off': { webhook: 'disabled' }, 'the webhook misses a message': { events: EVENTS.slice(1) }, 'payouts to the bank are automatic': { schedule: 'daily' } })) {
+      await startPayFirst(account(wrong), service, true)
+      eq(`it stays closed while ${what}`, [await state(), await open()], [{ started: false, open: false }, false])
+    }
+    const secret = env.STRIPE_WEBHOOK_SECRET
+    delete env.STRIPE_WEBHOOK_SECRET
+    await startPayFirst(account(), service, true)
+    eq('and while the webhook secret is missing', await state(), { started: false, open: false })
+    env.STRIPE_WEBHOOK_SECRET = secret
+    await startPayFirst(account(), service, true)
+    eq('it opens by itself once everything passes', [await state(), await open(), (await rpc(visitor, 'pricing')).payments_open], [{ started: true, open: true }, true, true])
+    check('a customer can book straight away', await rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20000 + 3196 }))
+    await server('svc_approve_live', { p_admin: boss.id, p_on: false, p_note: 'Stop' })
+    await startPayFirst(account(), service, true)
+    eq('the hourly check never undoes a pause', [await state(), await open()], [{ started: true, open: false }, false])
+    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Go' })
+    eq('an administrator can open them again', await open(), true)
+    // An administrator who does not want to wait for the hourly check.
+    await q('update platform_settings set pay_first_at = null, live_approved_at = null, live_approved_by = null')
+    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Launch' })
+    eq('or open them before the first hourly check', [await state(), await open()], [{ started: true, open: true }, true])
+    eq('every change is written down', (await q("select action from admin_audit_log where action like '%live_payments' order by id")).map((x) => x.action),
+      ['approve_live_payments', 'pause_live_payments', 'approve_live_payments', 'approve_live_payments'])
+  },
+
   async privateRecords() {
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), other = await user('Other Person')
     const b = await booking(customer, person, 30000), p = await payment(b)
