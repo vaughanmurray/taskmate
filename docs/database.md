@@ -57,7 +57,7 @@ One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 wi
 - Stripe's messages about job payments are answered with an error. A payment is still recorded, but a worker's share is not taken back after a refund or chargeback. Stripe keeps sending the messages for a few days, and can switch off a webhook that keeps failing.
 - No worker is sent money by the new website, because the step that releases it is not there.
 
-Either run the file, or publish the deploy from before it until you are ready to. **Running it does not start real charges.** Since 31 December 2026 the file has a line near the end that keeps live payments paused until an administrator opens them. Do not use an older copy without that line, including `taskmate-final-update.sql` in the backup store: with it, the hourly check opens live payments by itself. See "Turning on live payments" in `README.md`.
+Either run the file, or publish the deploy from before it until you are ready to. **Running it is what launches live payments.** The file charges nobody and does not open payments itself. Once it is in place, the published website opens them at the next hourly check, 20 minutes past the hour, if Stripe passes every check. An administrator can open them sooner in Admin > Settings. Do not use an older copy, including `taskmate-final-update.sql` in the backup store or the version from pull request #17: with those, the buttons that open and pause live payments and change booking fees fail on Supabase. See "Turning on live payments" in `README.md`.
 
 1. Supabase > SQL Editor > paste the whole file > Run. It is one step: if any line fails, nothing changes. It says DONE at the end. If it says ALREADY DONE, it was run before.
 2. Open the website, log in, and open Admin > Overview.
@@ -77,7 +77,7 @@ The original updates 2 and 3 went live together as `permissions_and_photo_limits
 
 The tests use Stripe **test mode** and a throwaway database on your own computer. They refuse a live key and never connect to the live database. No real money moves.
 
-You need Node 22 or later, a local Postgres 17 where the `postgres` user can connect without a password, and [PostgREST](https://postgrest.org) (all free).
+You need Node 22 or later, a local Postgres 17 where the `postgres` user can connect without a password, and [PostgREST](https://postgrest.org) (all free). That Postgres also needs [safeupdate](https://github.com/eradman/pg-safeupdate) (`make install`). Supabase uses it to refuse any `UPDATE` or `DELETE` without a `WHERE` that comes from the website, also inside functions, and the tests do the same.
 
 ```
 npm install && cd tests && npm install && npx playwright install chromium

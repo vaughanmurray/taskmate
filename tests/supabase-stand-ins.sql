@@ -6,6 +6,8 @@ do $$ begin
     create role authenticator login noinherit; grant anon, authenticated, service_role to authenticator;
   end if;
 end $$;
+-- Supabase refuses any UPDATE or DELETE without a WHERE that comes from the website, also inside a function. So the tests must too.
+alter role authenticator set session_preload_libraries = 'safeupdate';
 create schema auth; create schema storage; create schema extensions;
 create extension pgcrypto schema extensions;
 grant usage on schema public, auth, storage, extensions to anon, authenticated, service_role;
