@@ -18,6 +18,13 @@ await root.query('create database taskmate_live')
 await build(SERVER + 'taskmate_live', { waiting: false, quiet: true })
 await root.query('create database taskmate_next template taskmate_live')
 await runFiles(SERVER + 'taskmate_next', WAITING)
+// The update must leave live payments paused. The tests then start from before that decision, so they can open payments themselves.
+const updated = new pg.Client(SERVER + 'taskmate_next')
+await updated.connect()
+const { rows: [paused] } = await updated.query('select pay_first_at is not null and live_approved_at is null as ok from platform_settings')
+if (!paused?.ok) throw new Error('6_pay_first.sql did not leave live payments paused.')
+await updated.query('update platform_settings set pay_first_at = null')
+await updated.end()
 await root.end()
 
 const all = ['database', 'plus', 'membership', 'jobs', 'screens', 'preview'].flatMap((file) =>

@@ -37,9 +37,9 @@ supabase db dump --db-url "CONNECTION_STRING" -f data.sql --use-copy --data-only
 - These files hold customers' personal details. Keep them somewhere private and **never add them to this repository, which is public**.
 - They do not include photos or documents. Download those from Supabase > Storage.
 
-### Backups of 29 and 30 December 2026
+### Backups of 29 to 31 December 2026
 
-Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2026-12-30T0356.zip`, was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
+Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2026-12-31T1318.zip`, was taken for `6_pay_first.sql`. `taskmate-database-2026-12-30T0356.zip` was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
 
 ```
 netlify blobs:list database-backups
@@ -57,7 +57,7 @@ One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 wi
 - Stripe's messages about job payments are answered with an error. A payment is still recorded, but a worker's share is not taken back after a refund or chargeback. Stripe keeps sending the messages for a few days, and can switch off a webhook that keeps failing.
 - No worker is sent money by the new website, because the step that releases it is not there.
 
-Either run the file, or publish the deploy from before it until you are ready to. **Running it can also start real charges:** if live keys are set and every Stripe check passes, the hourly check then opens live payments by itself. See "Turning on live payments" in `README.md`.
+Either run the file, or publish the deploy from before it until you are ready to. **Running it does not start real charges.** Since 31 December 2026 the file has a line near the end that keeps live payments paused until an administrator opens them. Do not use an older copy without that line, including `taskmate-final-update.sql` in the backup store: with it, the hourly check opens live payments by itself. See "Turning on live payments" in `README.md`.
 
 1. Supabase > SQL Editor > paste the whole file > Run. It is one step: if any line fails, nothing changes. It says DONE at the end. If it says ALREADY DONE, it was run before.
 2. Open the website, log in, and open Admin > Overview.
