@@ -8,6 +8,7 @@
 --      or a reported problem is settled, and every other condition in private.payout_block is met.
 --   2. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
 --   3. A lock on live payments that administrators can close and open again in Admin > Settings.
+--      This update leaves it CLOSED. Nobody can be charged until an administrator opens it there.
 --   4. Administrators can hold a payout, confirm a job for a customer who stopped answering, change the booking fees and see reports.
 --   5. A permanent history of every payment: who did what, and what Stripe confirmed. Nobody can edit it, and only administrators can read it.
 --      The database also refuses to release a worker's share before the job is confirmed done, whatever the website asks.
@@ -706,6 +707,10 @@ drop policy if exists "Users update own profile" on public.profiles;
 drop policy if exists "Profiles are readable by authenticated users" on public.profiles;
 drop policy if exists "Workers can submit their own quotes" on public.quotes;
 drop policy if exists "Customers can request bookings" on public.bookings;
+
+-- Keeps live payments PAUSED after this update. Without this line the hourly check opens them by itself.
+-- Only an administrator can open them, in Admin > Settings.
+update public.platform_settings set pay_first_at = now() where pay_first_at is null;
 
 notify pgrst, 'reload schema';
 commit;

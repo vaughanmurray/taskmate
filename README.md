@@ -81,13 +81,15 @@ The short version: **the customer pays everything when they accept a quote, Task
 
 ## Turning on live payments
 
-The owner approved live payments on 29 and 30 December 2026. They open by themselves, once, when all of this is true:
+On 31 December 2026 the owner decided that live payments stay paused until an administrator opens them. They cannot open by themselves, because `6_pay_first.sql` leaves them paused. An administrator can open them when all of this is true:
 
 1. `supabase/needs-approval/6_pay_first.sql` has been run, and the website that goes with it is published.
 2. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
 3. Stripe has approved the account, Connect is on, the webhook is complete, and payouts from Stripe to TaskMate's own bank are **manual**. With automatic payouts Stripe would send TaskMate the money it is holding for unfinished jobs.
 
-`check-payments` looks at 20 minutes past each hour (`startPayFirst` in `netlify/lib/readiness.mts`). If a check fails nothing opens, the reason is in the function log and in Admin > Settings, and it tries again an hour later. An administrator can also open them straight away there by typing APPROVE LIVE PAYMENTS. Either way it sets `platform_settings.live_approved_at` and `pay_first_at` and is written in the activity log. Until then nobody can book or be charged on the new website.
+To open them, go to Admin > Settings and type APPROVE LIVE PAYMENTS. This sets `platform_settings.live_approved_at` and is written in the activity log. Until then nobody can book or be charged on the new website.
+
+`check-payments` runs at 20 minutes past each hour. It can only open payments (`startPayFirst` in `netlify/lib/readiness.mts`) while `platform_settings.pay_first_at` is empty, and a line near the end of `6_pay_first.sql` fills that in. Do not remove that line or empty that setting.
 
 "Pause live payments" in Admin > Settings stops new checkouts and new payments to workers. Refunds and cancellations keep working. Only an administrator can open them again.
 
