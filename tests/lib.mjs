@@ -7,6 +7,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SignJWT, jwtVerify } from 'jose'
 import pg from 'pg'
 import Stripe from 'stripe'
+import { EVENTS } from '../netlify/lib/events.mts'
 
 const KEY = process.env.STRIPE_TEST_KEY ?? process.env.STRIPE_SECRET_KEY ?? ''
 if (!/^sk_test_/.test(KEY)) throw new Error('Set STRIPE_TEST_KEY to a Stripe TEST key. Nothing was run.')
@@ -86,6 +87,8 @@ export async function hourly() {
 }
 
 // ---- people and jobs
+/** What Supabase gives someone when they log in. */
+export const tokenFor = (id) => jwt({ sub: id, role: 'authenticated' })
 const anon = await jwt({ role: 'anon' })
 export const visitor = { db: createClient(API, anon, { auth: { persistSession: false } }) }
 export async function user(fullName, role = 'both') {
@@ -201,7 +204,9 @@ export async function deliver(about, types, want, seconds) {
 }
 /** Other tests share the Stripe sandbox. This keeps their messages out of this database when the hourly check looks for missed ones. */
 export async function ignoreOthers(...about) {
-  for await (const e of stripe.events.list({ limit: 100, created: { gte: START - 4 * 3600 } })) {
+  // From 17:00 to 18:00 UTC the hourly check does its daily look back over a week, so the tests have to hide a week too.
+  const hours = [new Date(), new Date(Date.now() + 10 * 60_000)].some((t) => t.getUTCHours() === 17) ? 7 * 24 + 1 : 4
+  for await (const e of stripe.events.list({ limit: 100, types: [...EVENTS], created: { gte: START - hours * 3600 } })) {
     if (!about.some((text) => JSON.stringify(e).includes(text))) {
       await q('insert into stripe_events (id, event_type, livemode, processed) values ($1, $2, false, true) on conflict do nothing', [e.id, e.type])
     }

@@ -9,6 +9,8 @@ import { startPayFirst } from '../lib/readiness.mts'
 const HOUR = 3_600_000
 /** Netlify stops scheduled work after 30 seconds. No new step starts after this, so the last one can finish. */
 const STOP_AFTER = 20_000
+/** Missed messages stop here, so a long backlog can never keep refunds and worker payments waiting. What is left is handled an hour later. */
+const MESSAGES_UNTIL = 10_000
 
 /**
  * Hourly safety net: finds anything a webhook missed, retries what failed, and records bank payouts to workers.
@@ -46,7 +48,7 @@ export default async (_req: Request, context: Context) => {
   await attempt('opening live payments', () => startPayFirst(stripe, db, livemode))
 
   // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
-  const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, hasTime))
+  const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, () => Date.now() - started < MESSAGES_UNTIL))
 
   // 2. Worker money that could not be moved last time.
   const stuck = await run(

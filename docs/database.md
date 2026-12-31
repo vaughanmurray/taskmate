@@ -13,7 +13,7 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 
 `tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
 
-The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. It holds personal details and nobody can reach it from the website. Delete it once launch is settled.
+The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. `backup_20261231` is the same kind of copy, made on 31 December 2026 before `6_pay_first.sql`. They hold personal details and nobody can reach them from the website. Delete them once launch is settled.
 
 ## Rebuilding after a disaster
 
@@ -48,7 +48,7 @@ netlify blobs:get database-backups NAME.zip --output NAME.zip
 
 ## The waiting change
 
-One change is waiting: `6_pay_first.sql`. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **It has to be run before the website that goes with it is published.** The website from before it keeps working after it, so there is no rush between the two steps.
+One change is waiting: `6_pay_first.sql`. **The owner is reviewing it, so do not run it without their explicit approval.** `docs/update-6-review.md` lists everything it changes. It was extended on 30 December 2026 with the payment history and the guard against early release, so use only the newest copy. **It has to be run before the website that goes with it is published.** The website from before it keeps working after it, so there is no rush between the two steps.
 
 **On 30 December 2026 the website was published first.** The live database's list of changes did not have this file yet. Until it is run, this is what happens. It was tried on a throwaway copy of the live structure:
 
@@ -87,5 +87,5 @@ node run.mjs database plus screens:plusPages   # needs no real Stripe key: any t
 node preview.mjs                   # sample previews only. Needs no database or Stripe key
 ```
 
-The website and these tests need the waiting change. Everything takes about three minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried. If only `jobs:refundRefusedByBank` fails, Stripe’s test card did not refuse the refund that day, as happened on 30 December 2026. `jobs:refundRefusedActedOut` checks the same handling without relying on it.
+The website and these tests need the waiting change. Everything takes about five minutes. Three scenarios wait about two minutes for Stripe’s own test clock or bank simulation, which cannot be hurried. `jobs:refundRefusedByBank` can take five and a half: Stripe’s test bank took from 2 to 4.5 minutes to refuse a refund. If only that one fails, Stripe had not refused it in time. `jobs:refundRefusedActedOut` checks the same handling without relying on it.
 The payout tests need at least one finished test worker account in the Stripe sandbox with the metadata `taskmate_test: 1`. They also use up the sandbox's available balance. If a test says the worker’s share could not be sent, pay the sandbox with the test card `4000000000000077` and run it again.

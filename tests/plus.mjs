@@ -1,5 +1,5 @@
 // The fixed booking fees and Customer Plus. Uses the throwaway database and a stand-in for Stripe, so it needs no Stripe key.
-import { event, pay, renew, store } from './fake-stripe.mjs'
+import { backlog, event, pay, renew, store } from './fake-stripe.mjs'
 import { admin, booking, call, check, eq, hook, hourly, main, one, openJob, payment, q, refused, rpc, user, visitor } from './lib.mjs'
 
 const FEES = [[2000, 796], [4999, 796], [5000, 1196], [9999, 1196], [10000, 1596], [14999, 1596], [15000, 2396], [19999, 2396], [20000, 3196], [24999, 3196],
@@ -53,6 +53,33 @@ await main({
     await refused('a page still showing an old fee cannot book at the wrong total', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20600 }), /total has changed/)
     await refused('a customer cannot leave the fee out', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20000 }), /total has changed/)
     check('the right total is accepted', await rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 23196 }))
+  },
+
+  /** After an outage there can be more missed messages than one hourly check has time for. Refunds and worker payments must not wait behind them. */
+  async longBacklog() {
+    const customer = await user('Casey Customer'), person = await paidOut('Wren Worker'), member = await user('Pia Plus')
+    const paid = async () => {
+      const b = await booking(customer, person, 10000, 'unpaid')
+      await call('pay-job', customer, { bookingId: b.id })
+      const session = openSessions()[0], { intent } = pay(session)
+      await send('checkout.session.completed', session)
+      return { ...b, intent }
+    }
+    const cancelled = await paid(), done = await paid(), { sub } = await buy(member, 'customer_plus', 'year')
+    await rpc(person, 'respond_to_booking', { p_booking: cancelled.id, p_accept: false })
+    await rpc(person, 'respond_to_booking', { p_booking: done.id, p_accept: true }); await rpc(person, 'start_booking', { p_booking: done.id })
+    await rpc(person, 'mark_booking_done', { p_booking: done.id }); await rpc(customer, 'confirm_booking_done', { p_booking: done.id })
+    backlog.events = Array.from({ length: 60 }, () => event('customer.subscription.updated', sub)); backlog.ms = 700 // 42 seconds of work
+    const seconds = await hourly()
+    eq('the owed refund still goes out in full', store.refunds.filter((r) => r.payment_intent === cancelled.intent.id).map((r) => r.amount), [11596])
+    eq('and the worker is still sent their share', store.transfers.map((t) => t.amount), [8200])
+    check('inside the 30 seconds Netlify allows', seconds < 28, seconds)
+    const handled = async () => (await one("select count(*)::int n from stripe_events where event_type = 'customer.subscription.updated' and processed")).n
+    const first = await handled()
+    check('some messages were handled and the rest are left', first > 5 && first < 60, first)
+    backlog.ms = 0
+    await hourly()
+    eq('the next hour handles the rest', await handled(), 60)
   },
 
   /** Accept a quote, pay, do the work, release, worker is sent their share once, refund. Through the website's real server code. */

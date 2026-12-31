@@ -1,9 +1,9 @@
 // Opens the real pages in a browser, on a computer-sized and a phone-sized screen, against the throwaway database.
 import fs from 'node:fs'
 import path from 'node:path'
-if (process.argv[2] === 'plusPages') await import('./fake-stripe.mjs') // This scenario needs no Stripe key.
+if (['plusPages', 'accounts'].includes(process.argv[2])) await import('./fake-stripe.mjs') // These scenarios need no Stripe key.
 import { chromium } from 'playwright'
-import { admin, API, atEnd, booking, call, check, deliver, eq, main, one, openJob, paidJob, payment, q, rpc, stripe, user, worker } from './lib.mjs'
+import { admin, API, atEnd, booking, call, check, deliver, eq, main, one, openJob, paidJob, payment, q, rpc, stripe, tokenFor, user, worker } from './lib.mjs'
 
 const PUBLIC = path.join(process.env.TEST_SITE ?? path.join(import.meta.dirname, '..'), 'public')
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml' }
@@ -22,9 +22,11 @@ async function open(person, address, size = 'computer', host = 'taskmate.example
   page.on('response', (r) => { if (r.status() >= 400) problems.push(`${r.status()} ${r.url().slice(0, 120)}`) })
   await page.route('**/*', async (route) => {
     const request = route.request(), url = new URL(request.url())
+    // Someone who logged in on the page itself. The website's public key is not a login, so it is left out.
+    const login = request.headers().authorization?.match(/^Bearer (eyJ.+)/)?.[1], asking = person ?? (login ? { token: login } : null)
     if (url.host === host && url.pathname.startsWith('/api/')) {
       const parts = url.pathname.slice(5).split('/')
-      const { http, ...json } = await call(ENDPOINT[parts.join('/')] ?? ENDPOINT[parts[0]] ?? parts[0], person, request.postDataJSON() ?? {}, parts.at(-1))
+      const { http, ...json } = await call(ENDPOINT[parts.join('/')] ?? ENDPOINT[parts[0]] ?? parts[0], asking, request.postDataJSON() ?? {}, parts.at(-1))
       return route.fulfill({ status: http, json })
     }
     if (url.host === host) {
@@ -37,7 +39,7 @@ async function open(person, address, size = 'computer', host = 'taskmate.example
     if (url.pathname.startsWith('/storage/v1/object/list/')) return route.fulfill({ json: [], headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
     const headers = { ...request.headers() }
     delete headers.host
-    if (person) headers.authorization = 'Bearer ' + person.token
+    if (asking) headers.authorization = 'Bearer ' + asking.token
     else delete headers.authorization
     const answer = await fetch(API + url.pathname + url.search, { method: request.method(), headers, body: request.postData() ?? undefined })
     return route.fulfill({ status: answer.status, body: await answer.text(), headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
@@ -63,6 +65,74 @@ const member = (person, status, ending = false, product = 'worker_gold') => q(`i
   values ($1::uuid, 'sub_screen_' || $4::text || ($1::uuid)::text, 'cus_screen', case $4::text when 'customer_plus' then 'year' else 'month' end, $2, now() + interval '20 days', now() + interval '20 days', $3, false, $4)`, [person.id, status, ending, product])
 
 await main({
+  /** Registering, confirming an email, logging in and asking for a new password. Supabase's answers are acted out; the accounts, rules and pages are real. */
+  async accounts() {
+    const asked = []
+    const signIn = async (view) => {
+      await view.page.route('**/auth/v1/**', async (route) => {
+        const url = new URL(route.request().url()), body = route.request().postDataJSON() ?? {}, what = url.pathname.split('/').at(-1)
+        const reply = (status, json) => route.fulfill({ status, json, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
+        if (route.request().method() === 'OPTIONS') return reply(200, {})
+        asked.push([what, body, url.searchParams.get('redirect_to')])
+        const found = body.email && await one('select id, email, email_confirmed_at as confirmed from auth.users where email = $1', [body.email])
+        const person = (u) => ({ id: u.id, email: u.email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, identities: [{ id: '1' }], created_at: '2026-12-31T00:00:00Z' })
+        if (what === 'signup') {
+          if (found) return reply(200, { ...person(found), identities: [] })
+          return reply(200, person(await one('insert into auth.users (email, email_confirmed_at, raw_user_meta_data) values ($1, null, $2) returning id, email', [body.email, body.data])))
+        }
+        if (what === 'token') {
+          if (!found || body.password !== 'a-good-password') return reply(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' })
+          if (!found.confirmed) return reply(400, { error_code: 'email_not_confirmed', msg: 'Email not confirmed' })
+          return reply(200, { access_token: await tokenFor(found.id), refresh_token: 'x', token_type: 'bearer', expires_in: 20000, expires_at: Math.floor(Date.now() / 1000) + 20000, user: person(found) })
+        }
+        return reply(200, {})
+      })
+    }
+    for (const [size, start, name] of [['computer', 'customer', 'Robin Example'], ['phone', 'worker', 'Sasha Sample']]) {
+      const view = await open(null, '/', size), { page } = view, email = `taskmate-test-${start}@example.com`
+      await signIn(view)
+      const show = (screen) => page.evaluate((s) => { const b = document.createElement('button'); b.dataset.action = 'auth'; b.dataset.screen = s; document.body.append(b); b.click(); b.remove() }, screen)
+      const register = async () => {
+        await show('register')
+        await page.check(`input[name=start][value=${start}]`)
+        await page.fill('#authName', name); await page.fill('#authEmail', email); await page.fill('#authPassword', 'a-good-password')
+        await page.check('#authTerms'); await page.click('#modalcontent [type=submit]')
+      }
+      await show('register')
+      await page.fill('#authName', name); await page.fill('#authEmail', email); await page.fill('#authPassword', 'a-good-password'); await page.click('#modalcontent [type=submit]')
+      eq(`${start}: nothing is created until the terms are accepted`, (await q('select 1 from auth.users where email = $1', [email])).length, 0)
+      await register()
+      check(`${start}: is told to open the confirmation link`, await view.waitText(/We sent a confirmation link/))
+      const made = asked.findLast(([what]) => what === 'signup')
+      eq(`${start}: the terms version and choice are kept, and the link returns to TaskMate`, [Boolean(made[1].data.terms_version), made[1].data.start, made[2]], [true, start, 'https://taskmate.example/'])
+      const profile = await one('select p.display_name, p.role::text, p.id from profiles p join auth.users u on u.id = p.id where u.email = $1', [email])
+      eq(`${start}: gets one profile that can hire and work, and is not an administrator`, [profile.display_name, profile.role, (await q('select 1 from admin_users where user_id = $1', [profile.id])).length], [name, 'both', 0])
+      await register()
+      check(`${start}: the same email cannot register twice`, await view.waitText(/already exists/))
+      const login = async (password) => { await show('login'); await page.fill('#authEmail', email); await page.fill('#authPassword', password); await page.click('#modalcontent [type=submit]') }
+      await login('a-good-password')
+      check(`${start}: cannot log in before confirming the email`, await view.waitText(/Please confirm your email address first/))
+      await q('update auth.users set email_confirmed_at = now() where email = $1', [email])
+      await login('wrong-password')
+      check(`${start}: a wrong password is refused without saying which part was wrong`, await view.waitText(/Incorrect email or password/))
+      await show('forgot'); await page.fill('#authEmail', email); await page.click('#modalcontent [type=submit]')
+      check(`${start}: asking for a new password never says whether the account exists`, await view.waitText(/If that email has a TaskMate account/) && asked.at(-1)[0] === 'recover')
+      await login('a-good-password')
+      check(`${start}: is logged in`, await view.waitText(/Welcome back to TaskMate/))
+      if (start === 'customer') {
+        await page.goto('https://taskmate.example/#post'); await page.waitForSelector('[data-form=post]')
+        await page.fill('[data-form=post] [name=title]', 'Fix <img src=x onerror=window.hacked=1> gate')
+        await page.fill('[data-form=post] [name=description]', 'The gate <script>window.hacked=1</script> will not close properly')
+        await page.selectOption('[data-form=post] [name=category]', 'Handyman')
+        await page.fill('[data-form=post] [name=suburb]', 'Ipswich'); await page.fill('[data-form=post] [name=budget]', '80')
+        await page.click('[data-form=post] [type=submit]')
+        check('a job can be posted from the page', await view.waitText(/Your job is live/), { problems: view.problems, text: (await view.text()).slice(0, 700) })
+        check('code typed into a job is shown as text and never runs', await view.waitText(/<img src=x/) && !(await page.evaluate(() => window.hacked)))
+      }
+      check(`${start}: the page fits the screen with no errors`, await view.fits() && !view.problems.filter((p) => !/^400 .*\/auth\/v1\/token/.test(p)).length, view.problems)
+    }
+  },
+
   async publicPages() {
     await Promise.all(['computer', 'phone'].map(async (size) => {
       await shows('home', await open(null, '/', size), size, /Post a job/, /Sign Up/)
