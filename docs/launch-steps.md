@@ -4,9 +4,9 @@ Do these in order. Each one names what you should see before going on. Nothing h
 
 ## 1. Publish this version
 
-**First add the email password.** `SMTP_USER` is set but `SMTP_PASS` is not, so TaskMate cannot send emails about jobs or alerts yet. In your Google account, under Security, turn on 2-Step Verification and make an app password. Save it in Netlify as `SMTP_PASS`, for production only. A new setting only works from the next publish, so adding it before this step saves publishing twice. Everything else works without it.
+**The email account is ready.** `SMTP_USER` and `SMTP_PASS` were saved for production on 1 January 2027. They start working with the next publish. Previews hold a placeholder instead of the password, so they cannot send email.
 
-**Then publish by merging pull request #20,** once its "taskmate-8ege" deploy preview is green. Do not publish an older preview of this work: one of them was built without two packages it needs, and every payment function in it crashes. To check any address, run `node tests/deployed.mjs https://…`. After merging, run it on `https://taskmate-8ege.netlify.app`. It must say that every function starts.
+**Publish by merging pull request #20,** once its "taskmate-8ege" deploy preview is green. Do not publish an older preview of this work: one of them was built without two packages it needs, and every payment function in it crashes. To check any address, run `node tests/deployed.mjs https://…`. After merging, run it on `https://taskmate-8ege.netlify.app`. It must say that every function starts.
 
 Publishing opens nothing: customers still cannot book or pay. It starts the daily backup, alerts and emails.
 
@@ -14,10 +14,10 @@ Publishing opens nothing: customers still cannot book or pay. It starts the dail
 
 ## 2. Check the emails
 
-This needs the email password from step 1. Do not launch without it: the public cannot register until Supabase can send them a confirmation email.
+Do not launch before this works: the public cannot register until Supabase can send them a confirmation email.
 
-1. Admin > Settings > **Send me a test email**. It should arrive within a minute.
-2. Supabase > Authentication > Emails > SMTP Settings: turn on custom SMTP and use the same email account. For Gmail that is `smtp.gmail.com`, port `465`, the Gmail address, and the app password.
+1. Admin > Settings > **Send me a test email**. It goes only to the address you log in with, and should arrive within a minute. If it does not, the page shows what Gmail said. "Invalid login" means the address and the app password are not from the same Google account.
+2. Supabase > Authentication > Emails > SMTP Settings: turn on custom SMTP and use the same email account. For Gmail that is `smtp.gmail.com`, port `587`, the Gmail address, and the app password.
 3. Supabase > Authentication > URL Configuration: the Site URL should be `https://taskmate-8ege.netlify.app`.
 4. Register on the website with an email address that is not on your Supabase team. The confirmation email should arrive. Then log out, choose "Forgot password" and finish it.
 

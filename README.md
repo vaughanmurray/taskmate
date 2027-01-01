@@ -133,7 +133,7 @@ There are two kinds, and both can use the same email account.
 - **Confirmation and password emails** are sent by Supabase. Its built-in sender only delivers to people on the Supabase team, so customers get them only after an SMTP server is added in Supabase > Authentication > Emails > SMTP Settings. Keep the password there and never in this repository, which is public.
 - **News about jobs** is sent by `send-notices`, every five minutes: new quotes, unread messages (one email until they are read), payments, accepted and finished jobs, cancellations, refunds, problems, worker payments and failed membership payments. Names are short and the words of a message are never included. Booking and payment emails need update 6. Suspended and unconfirmed accounts get nothing.
 
-Set `SMTP_USER` and `SMTP_PASS` for production only. Without `SMTP_HOST` it uses Gmail, where the password must be an app password. `SMTP_PORT`, `EMAIL_FROM` and `ALERT_EMAIL` are optional. Until an account is set, nothing is sent and nothing is saved up for later.
+Set `SMTP_USER` and `SMTP_PASS` for production only. Without `SMTP_HOST` and `SMTP_PORT` it uses `smtp.gmail.com` on port `587`, where the password must be an app password. The connection must be encrypted before the login is sent. `EMAIL_FROM` and `ALERT_EMAIL` are optional. Until an account is set, nothing is sent and nothing is saved up for later.
 
 ## Alerts and backups
 

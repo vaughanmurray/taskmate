@@ -4,10 +4,12 @@ export const SITE = 'https://taskmate-8ege.netlify.app'
 
 /** Any email account or sending service that gives a server name, a login and a password. Gmail is assumed if no server is named. */
 function account() {
-  const user = Netlify.env.get('SMTP_USER'), pass = Netlify.env.get('SMTP_PASS')
+  // Google shows an app password in four groups, but the spaces are not part of it.
+  const user = Netlify.env.get('SMTP_USER')?.trim(), host = Netlify.env.get('SMTP_HOST')?.trim() || 'smtp.gmail.com', typed = Netlify.env.get('SMTP_PASS')?.trim()
+  const pass = host === 'smtp.gmail.com' ? typed?.replace(/\s/g, '') : typed
   if (!user || !pass) return null
   const from = Netlify.env.get('EMAIL_FROM') || user
-  return { host: Netlify.env.get('SMTP_HOST') || 'smtp.gmail.com', port: Number(Netlify.env.get('SMTP_PORT') || 465), user, pass, from, owner: Netlify.env.get('ALERT_EMAIL') || from }
+  return { host, port: Number(Netlify.env.get('SMTP_PORT') || 587), user, pass, from, owner: Netlify.env.get('ALERT_EMAIL') || from }
 }
 export const emailReady = () => Boolean(account())
 
@@ -22,6 +24,7 @@ const FOOTER = 'TaskMate sent this because of activity on your account. Question
 export function mailbox() {
   const from = account()
   if (!from) return null
+  // Port 465 is encrypted from the start. Any other, such as 587, has to switch to encryption before the login, or nothing is sent.
   const post: Transporter = nodemailer.createTransport({
     host: from.host, port: from.port, secure: from.port === 465, requireTLS: from.port !== 465, auth: { user: from.user, pass: from.pass },
     pool: true, maxConnections: 2, connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 10_000, disableFileAccess: true, disableUrlAccess: true,
