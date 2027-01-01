@@ -1,4 +1,4 @@
--- FOR APPROVAL. Optional, and separate from update 6. It can be run before or after it.
+-- FOR APPROVAL. Optional, and separate from update 6, which is live.
 -- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
 --
 -- UPDATE 7: one account can post up to 10 jobs in 24 hours. Without this there is no limit, so one account could fill the public page.

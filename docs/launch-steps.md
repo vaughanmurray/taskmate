@@ -2,18 +2,13 @@
 
 Do these in order. Each one names what you should see before going on. Nothing here happens by itself.
 
-## 1. Approve update 6
+## 1. Update 6: done
 
-**Do this first.** The website that is published today already needs it: without it, Jobs, Payout eligibility, Transfers, Reports and Settings in Admin do not open, and the hourly payment check fails. It was tested with today's website as well as with pull request #20, so the order is safe.
+Update 6 went live on 1 January 2027 at 16:22 UTC. Every existing record was compared with the backup afterwards and none had changed. Live payments are still off.
 
-**The backup for it is ready.** `taskmate-database-2027-01-01T1530.zip` was taken from the live database on 1 January 2027 and restored to an empty one. All 133 tables matched. Update 6 was then run on that copy: it deleted nothing and changed no existing value. If somebody registers or posts a job before it is run, take a new one first.
+**Please check:** log in, open Admin and click through every page. Jobs, Payout eligibility, Transfers, Reports and Settings did not open before.
 
-Read `docs/update-6-review.md`. Then say that you approve it, and it is run for you with the safety check. Supabase then asks you to confirm, because of five old access rules that are removed. No records are. **Choose its own yes answer.** A typed answer does not count, and the update is then cancelled. To run it yourself instead, paste the whole of `supabase/needs-approval/6_run_this.sql` into Supabase > SQL Editor and press Run. It holds the approved file unchanged, with the comparison with the backup and the safety check around it. It says DONE, or it changes nothing at all. Run it only once.
-
-- SHA-256 of the approved file: `d54bdd98a4fb5db80b77d8a4e7543506c050babe3e80a20880d7266901ca6ed7`
-- The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pay_first_undo.sql`
-
-**You should see:** the five Admin pages open. Live payments are still off.
+The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pay_first_undo.sql`.
 
 **Optional:** update 7 (`7_job_posting_limit.sql`) stops one account from posting more than 10 jobs a day. It is separate, and launch does not need it.
 
@@ -25,7 +20,7 @@ Read `docs/update-6-review.md`. Then say that you approve it, and it is run for 
 
 Publishing opens nothing: customers still cannot book or pay. It starts the daily backup, alerts and emails.
 
-**You should see:** in Admin > Settings, under "Emails, backups and alerts", the jobs turn to "worked", the last one the next morning. If update 6 has not been run, "Hourly payment check" shows a problem and you may get one email a day about it.
+**You should see:** in Admin > Settings, under "Emails, backups and alerts", the jobs turn to "worked", the last one the next morning.
 
 ## 3. Check the emails
 

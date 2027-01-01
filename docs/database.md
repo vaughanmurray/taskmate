@@ -9,11 +9,11 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 | `supabase/baseline/` | The first tables, which were made by hand before TaskMate used migration files. Already live. |
 | `supabase/migrations/` | Every change since, in date order. All are live. |
 | `supabase/applied/` | Two changes run by hand on 24 December 2026, and how to undo them. |
-| `supabase/needs-approval/` | `6_pay_first.sql`, written and tested but **not run**, and `2_and_3_together.sql`, which has been run. `undo/` has the reverse of each change. |
+| `supabase/needs-approval/` | `7_job_posting_limit.sql`, written and tested but **not run**, and `2_and_3_together.sql`, which has been run. `undo/` has the reverse of each change. |
 
 `tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. On 1 January 2027 all 335 columns, 50 access rules, 173 constraints, 78 indexes, 9 triggers and 109 functions matched again. The live list of changes also has `20261229183405_backup_before_updates_2_to_5`, which only made the copy `backup_20261229` and is not in this folder. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
 
-The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. `backup_20261231` is the same kind of copy, made on 31 December 2026 before `6_pay_first.sql`. They hold personal details and nobody can reach them from the website. Delete them once launch is settled.
+The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. `backup_20261231` is the same kind of copy, made on 31 December 2026 before update 6. They hold personal details and nobody can reach them from the website. Delete them once launch is settled.
 
 ## Rebuilding after a disaster
 
@@ -56,7 +56,7 @@ supabase db dump --db-url "CONNECTION_STRING" -f data.sql --use-copy --data-only
 
 ### Backups of 29 December 2026 to 1 January 2027
 
-Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2027-01-01T1530.zip`, was taken for `6_pay_first.sql`. `taskmate-database-2026-12-31T1318.zip` is from the day before. `taskmate-database-2026-12-30T0356.zip` was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
+Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2027-01-01T1530.zip`, was taken just before update 6. `taskmate-database-2026-12-31T1318.zip` is from the day before. `taskmate-database-2026-12-30T0356.zip` was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
 
 ```
 netlify blobs:list database-backups
@@ -65,10 +65,10 @@ netlify blobs:get database-backups NAME.zip --output NAME.zip
 
 ## The waiting change
 
-Two changes are waiting. The owner approved update 6 on 1 January 2027, provided live still matches the backup, and did not approve update 7. **Run neither without the owner.**
+One change is waiting. **Do not run it without the owner's explicit approval.**
 
-- `6_pay_first.sql` is needed before anyone can book or pay. `docs/update-6-review.md` lists everything it changes. It was changed on 1 January 2027 so that live payments never open by themselves, so use only the newest copy.
-- `7_job_posting_limit.sql` is small and optional. It stops one account from posting more than 10 jobs a day. It can be run before or after update 6.
+- Update 6 went live on 1 January 2027 at 16:22 UTC as `20270101162231_pay_first.sql`. `docs/update-6-review.md` lists everything it changed.
+- `7_job_posting_limit.sql` is small and optional. It stops one account from posting more than 10 jobs a day. It does not depend on update 6.
 
 **On 30 December 2026 the website was published first.** The live database's list of changes did not have this file yet. Until it is run, this is what happens. It was tried on a throwaway copy of the live structure:
 
@@ -85,11 +85,11 @@ Either run the file, or publish the deploy from before it until you are ready to
 
 `2_and_3_together.sql` is still in the folder but has already been run. It only answers ALREADY DONE, so it can be deleted.
 
-The original updates 2 and 3 went live together as `permissions_and_photo_limits`, and update 4 as `gold_membership_protection`. The original update 5 was never run. Its fees and Customer Plus went live as `fixed_booking_fees_and_customer_plus`, and the rest is now in `6_pay_first.sql`. Do not run `taskmate-updates-2-to-5.sql` if you still have it.
+The original updates 2 and 3 went live together as `permissions_and_photo_limits`, and update 4 as `gold_membership_protection`. The original update 5 was never run. Its fees and Customer Plus went live as `fixed_booking_fees_and_customer_plus`, and the rest went live as `pay_first`. Do not run `taskmate-updates-2-to-5.sql` if you still have it.
 
 ## Rollback
 
-- **Website:** publish the previous deploy in Netlify. After update 6, customers cannot book with a website from before 30 December 2026.
+- **Website:** publish the previous deploy in Netlify. Since update 6, customers cannot book with a website from before 30 December 2026.
 - **Database:** run the matching `undo/` file, newest first. This was tested on a restored copy of the live records for 6 and for 2 and 3: the functions, columns, constraints, indexes, access rules, permissions and records were identical to before. `undo/6_pay_first_undo.sql` refuses once someone has paid the new way. The undo file for 5 only puts the 3% fee back, because people may have paid for Customer Plus.
 - **Records:** restore from the backup. Only do this if records were damaged, because anything newer than the backup is lost. Compare with Stripe afterwards; the hourly check records payments from the last 7 days again on its own.
 

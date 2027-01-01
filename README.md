@@ -15,7 +15,7 @@ A Queensland local job marketplace. Customers post jobs for free, workers quote,
 The whole database can be rebuilt from this repository. `docs/database.md` explains that, backups, rollback and the tests.
 
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/baseline/` and `supabase/migrations/`.
-`supabase/needs-approval/` holds `6_pay_first.sql`, which has not been run and which this website needs, and `2_and_3_together.sql`, which has. Each file says what it does. `undo/` has the reverse of each change.
+`supabase/needs-approval/` holds `7_job_posting_limit.sql`, which is optional and has not been run, and `2_and_3_together.sql`, which has. Each file says what it does. `undo/` has the reverse of each change.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 
@@ -85,7 +85,7 @@ The short version: **the customer pays everything when they accept a quote, Task
 
 Live payments never open by themselves. A person opens them, once all of this is true:
 
-1. `supabase/needs-approval/6_pay_first.sql` has been run, and the website that goes with it is published.
+1. The pay-first update is in the database (done on 1 January 2027), and the website that goes with it is published.
 2. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
 3. Stripe has approved the account, Connect is on, the webhook is complete, and payouts from Stripe to TaskMate's own bank are **manual**. With automatic payouts Stripe would send TaskMate the money it is holding for unfinished jobs.
 
@@ -139,7 +139,7 @@ Set `SMTP_USER` and `SMTP_PASS` for production only. Without `SMTP_HOST` and `SM
 
 Each scheduled job writes down when it last worked (`netlify/lib/status.mts`, in the private Netlify Blobs store `taskmate-status`). The owner is emailed at most once a day about each problem: a job that failed or stopped, a page or Stripe message that broke, money that could not be moved, a failed refund, a bank dispute or a reported problem.
 
-`/api/health` answers 200 when every job has worked recently and 503 when one has not. Point an outside monitor at it, because TaskMate cannot email anyone if Netlify or the email account is down. Until update 6 is run the hourly payment check fails, so it answers 503.
+`/api/health` answers 200 when every job has worked recently and 503 when one has not. Point an outside monitor at it, because TaskMate cannot email anyone if Netlify or the email account is down.
 
 `daily-backup` copies every table, account, photo and document at 3:40 am Brisbane time. See `docs/database.md`. Admin > Settings shows all of this, and has buttons for a test email and a backup.
 

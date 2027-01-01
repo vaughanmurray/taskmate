@@ -1,10 +1,21 @@
-# Review of update 6, for the owner's approval
+# Review of update 6
 
-**Status on 1 January 2027: not run on the live database. The owner approved it on 1 January 2027, on condition that the live database still matches the backup right before it runs.** It matched, but Supabase needs its own yes answer and did not get one, so nothing ran. `supabase/needs-approval/6_run_this.sql` is the same update ready to paste, with that comparison inside. Before that, Supabase warned about destructive SQL, so the owner stopped it before anything ran and asked for this review again. It does not say which lines it means. They can only be the five `DROP POLICY` lines, the words "update or delete" in the trigger that *blocks* deleting, and the `UPDATE` lines. All of them are explained below.
+**Live since 1 January 2027, 16:22 UTC.** The owner approved it and confirmed Supabase's warning about destructive SQL. That warning is about the five `DROP POLICY` lines, the words "update or delete" in the trigger that *blocks* deleting, and the `UPDATE` lines. All of them are explained below.
+
+Checked on the live database straight afterwards, without writing anything:
+
+- The structure is exactly what was tested, and the newest migration is `20270101162231_pay_first`.
+- All 23 tables that were compared with the backup still hold the same values. They include accounts, jobs, quotes, bookings, payments, transfers and memberships.
+- The only additions are one "history started" line and the release time of the one existing payment.
+- Live payments are closed: nobody has approved them, and the public price list says so.
+- The database part of every Admin page answers, and the report on the one real payment has a difference of $0.00.
+- A visitor who is not logged in is refused by the new functions and the payment history.
+
+The first attempt at 16:12 UTC stopped itself and changed nothing. The nightly review of worker levels had just written its "last reviewed" time, and the comparison with the backup allowed no difference at all. With the owner's approval, the second attempt left out only times that are written automatically.
 
 **Changed on 1 January 2027.** The earlier copy let the website open live card payments by itself at the next hourly check. The owner has since said that live payments need their explicit final approval. So that part was taken out: this copy opens nothing, and only an administrator can. If you already have the earlier copy, do not run it.
 
-- The complete SQL: [`supabase/needs-approval/6_pay_first.sql`](../supabase/needs-approval/6_pay_first.sql), 701 lines
+- The complete SQL: [`supabase/migrations/20270101162231_pay_first.sql`](../supabase/migrations/20270101162231_pay_first.sql), 701 lines
 - Its SHA-256, so that the file approved is the file that is run: `d54bdd98a4fb5db80b77d8a4e7543506c050babe3e80a20880d7266901ca6ed7`
 - The way back: [`supabase/needs-approval/undo/6_pay_first_undo.sql`](../supabase/needs-approval/undo/6_pay_first_undo.sql)
 
@@ -76,7 +87,7 @@ Every function, column, constraint, index, access rule, trigger and table permis
 
 ## The safety check that goes with it
 
-`supabase/needs-approval/6_check_before_commit.sql` is added just before `commit` when the update is run. It changes nothing itself. It compares the whole structure and the number of records with what was tested, and cancels the update on any difference. The SHA-256 of `6_pay_first.sql` is checked as well, so no other text can run.
+It was run inside one transaction with three checks around it. The first made sure the SQL was the approved file, by its SHA-256. The second compared the records and the structure with the backup. The third compared the result with what was tested, just before it was saved. Any difference would have cancelled everything.
 
 ## The way back
 

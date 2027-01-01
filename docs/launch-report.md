@@ -1,6 +1,6 @@
 # Launch audit, 1 January 2027
 
-**Decision: not ready for public launch.** People can register, post jobs, quote and write to each other. They cannot book or pay, because the live database is missing update 6 (`docs/update-6-review.md`) and live payments have not been approved. Email delivery and the legal items below also have to be settled.
+**Decision: not ready for public launch.** People can register, post jobs, quote and write to each other. They cannot book or pay, because live payments have not been approved. Update 6 went live on 1 January 2027 (`docs/update-6-review.md`). Email delivery and the legal items below still have to be settled.
 
 PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobody has seen it work yet.
 
@@ -11,13 +11,13 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 | Customer and worker journey, test mode | **PASS** | Registration to finished and paid job, in real pages on a throwaway database, with Stripe test cards |
 | Messages between customers and workers | **PASS** on a test database | New pages. Who may write to whom, what is stopped, pauses, warnings and administrator decisions. Also run on a copy of the live structure without update 6 |
 | Customer payments, refunds, disputes, test mode | **PASS** | Seven fees and their boundaries, declined cards, double clicks, repeated and forged webhooks, cancellations, refunds, chargebacks |
-| Customer payments, live | **BLOCKED** | Update 6, then approval. One real payment was made before this audit: $22.00 charged, $16.40 sent to the worker. Stripe and the database agree on it |
+| Customer payments, live | **BLOCKED** | Waits for approval. One real payment was made before this audit: $22.00 charged, $16.40 sent to the worker. Stripe and the database agree on it |
 | Worker payments, test mode | **PASS** | 18%, 16%, 14% and 11.9%, one transfer only, failed transfers, reversals |
 | Worker payouts to a bank, live | **NOT TESTED** | One live transfer to a worker's Stripe balance exists. The new way, where the share is sent after the customer confirms, has never run live |
 | Memberships, test mode | **PASS** | $80 a year, $179 a month, $1,790 a year. Renewals on Stripe's test clock |
 | Memberships, live | **NOT TESTED** | |
 | Administrator controls | **PASS** on a test database | Hold and release, refunds, disputes, suspension, moderation, pausing payments, fees, reports |
-| Update 6 and its undo | **PASS** on the real backup, restored | A fresh backup of 1 January 2027. Nothing deleted, no existing value changed, and the report on the one real payment adds up. Not run on the live database |
+| Update 6 and its undo | **PASS** on the real backup, restored | A fresh backup of 1 January 2027. Nothing deleted, no existing value changed, and the report on the one real payment adds up. Live since 1 January 2027, 16:22 UTC, with the same result |
 | Old unfinished Stripe messages | **Explained** | 377 messages from 24 to 27 December 2026. All are test-mode, from tests whose accounts were deleted. The one live message was handled, Stripe has no undelivered live message, and there is no live membership. Nothing to repair |
 | Emails about jobs, alerts to the owner | **PASS** in tests | Against a pretend mail server. No real email has been sent yet: that needs an email account |
 | Daily backup and restore | **PASS** in tests | Every row came back the same in a second database. Photos and documents are included. Not restored to a real Supabase project |
@@ -30,7 +30,7 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 
 | Level | Problem | State |
 |---|---|---|
-| CRITICAL | The live database is missing update 6. Accepting a quote, paying and the hourly payment check fail. So do five Admin pages on the published website: Jobs, Payout eligibility, Transfers, Reports and Settings | Waits for approval. Until then the pages now say they are waiting for a database update |
+| CRITICAL | The live database was missing update 6. Accepting a quote, paying and the hourly payment check failed. So did five Admin pages on the published website: Jobs, Payout eligibility, Transfers, Reports and Settings | **Fixed.** Update 6 is live, and every list and report those pages use answers on the live database |
 | CRITICAL | After update 6, the website would have opened live card payments by itself within the hour | **Fixed** in the website and in update 6. Only an administrator can open them |
 | CRITICAL | A preview of this work was built without two new packages. The build said it succeeded, but every server function crashed, payments included. It was never published | **Fixed.** Every build now installs what `package-lock.json` lists, and `tests/deployed.mjs` checks a real address |
 | HIGH | The preview of pull request #20 failed to build. The placeholder for two preview secrets was the word "disabled", which is also in normal website code | **Fixed.** The placeholders are now words that appear nowhere |

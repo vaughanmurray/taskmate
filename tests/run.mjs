@@ -19,11 +19,11 @@ await root.query('create database taskmate_live')
 await build(SERVER + 'taskmate_live', { waiting: false, quiet: true })
 await root.query('create database taskmate_next template taskmate_live')
 await runFiles(SERVER + 'taskmate_next', WAITING)
-// The update must not open live payments, and must leave the earlier website no way to open them by itself: that one only tried while pay_first_at was empty.
-const updated = new pg.Client(SERVER + 'taskmate_next')
+// The pay-first update must not open live payments, and must leave the earlier website no way to open them by itself: that one only tried while pay_first_at was empty.
+const updated = new pg.Client(SERVER + 'taskmate_live')
 await updated.connect()
 const { rows: [ready] } = await updated.query('select pay_first_at is not null and live_approved_at is null as ok from platform_settings')
-if (!ready?.ok) throw new Error('6_pay_first.sql did not leave live payments closed until an administrator opens them.')
+if (!ready?.ok) throw new Error('The pay-first update did not leave live payments closed until an administrator opens them.')
 await updated.end()
 await root.end()
 

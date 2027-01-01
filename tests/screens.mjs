@@ -398,7 +398,7 @@ await main({
     check('Admin says live payments are off, with no button to approve', /Live payments are off/.test(await settings.text()) && !await settings.page.locator('[data-action="askLive"]').count())
   },
 
-  /** The new website on today's live database, before update 6. Five admin pages need that update and have to say so. The rest work. */
+  /** The new website on today's live database, which does not have update 7. Every admin page works there. */
   async adminOnLiveDatabase() {
     const boss = await admin(), view = await open(boss, '/admin')
     const waiting = []
@@ -411,7 +411,7 @@ await main({
       if (/waiting for a database update/.test(text)) waiting.push(tab)
       else check(`${tab} works`, !view.problems.length && !/went wrong|Unknown|is not/.test(text), { problems: view.problems, text: text.slice(0, 200) })
     }
-    eq('only the pages that need update 6 wait for it, and they say so', waiting, ['jobs', 'waiting_payouts', 'transfers', 'reports', 'settings'])
+    eq('no page waits for a database update', waiting, [])
   },
 
   /** Emails, backups and scheduled jobs in Admin > Settings. */
