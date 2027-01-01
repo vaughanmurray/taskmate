@@ -269,3 +269,19 @@ div.review { border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:12p
 .ticks { display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 14px; }
 .ticks legend { font-weight:700; }
 table.fees { min-width:0;max-width:460px; }
+
+/* Messages */
+.count { position:relative;display:inline-block;min-width:22px;padding:1px 6px;border-radius:99px;background:#c62f2f;color:#fff;font-size:13px;font-weight:700;text-align:center; }
+.sr { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap; }
+.chats { list-style:none;margin:0;padding:0; }
+.chats li + li { border-top:1px solid var(--line); }
+.chats a { display:grid;gap:2px;padding:14px 4px;color:inherit;text-decoration:none;overflow-wrap:anywhere; }
+.chats a:hover,.chats a:focus-visible { background:#f4f7fc; }
+.chats .new .last { font-weight:700; }
+.chats .last { display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; }
+.chathead { display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px; }
+.thread { display:flex;flex-direction:column;gap:10px;max-height:min(55vh,520px);overflow-y:auto;border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;background:#f7f9fc; }
+.bubble { max-width:82%;align-self:flex-start;padding:10px 14px;border-radius:12px;background:#fff;border:1px solid var(--line); }
+.bubble.mine { align-self:flex-end;background:#e4edff;border-color:#cadcff; }
+.bubble p { margin:0 0 4px;overflow-wrap:anywhere; }
+.chats a:focus-visible,.thread:focus-visible { outline:3px solid #8fb8ff;outline-offset:-3px; }

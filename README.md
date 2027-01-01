@@ -15,7 +15,7 @@ A Queensland local job marketplace. Customers post jobs for free, workers quote,
 The whole database can be rebuilt from this repository. `docs/database.md` explains that, backups, rollback and the tests.
 
 `schema.sql` is the first draft of the database and is out of date. Use `supabase/baseline/` and `supabase/migrations/`.
-`supabase/needs-approval/` holds `6_pay_first.sql`, which has not been run and which this website needs, and `2_and_3_together.sql`, which has. Each file says what it does. `undo/` has the reverse of each change.
+`supabase/needs-approval/` holds `7_job_posting_limit.sql`, which is optional and has not been run, and `2_and_3_together.sql`, which has. Each file says what it does. `undo/` has the reverse of each change.
 `supabase/applied/` holds the two privacy changes that were run by hand on 24 December 2026, and how to undo them.
 `supabase/retired/` holds a copy of the old $79 checkout, which is switched off.
 
@@ -34,6 +34,8 @@ One email address and password covers hiring and working. The switch at the top 
 - Job posts, profiles, quotes and reviews are refused if they contain the writer's full name. Job posts and reviews are also refused if they contain a phone number or email address.
 - Administrators are listed in `admin_users`. `role` never gives administrator access.
 - The two scripts in `supabase/applied/` must be on any new copy of the database before the website is used with it. Without them, full names are shown.
+
+People change their own email and password on the Profile page, and need their current password for both. New passwords are checked against the public list of stolen ones at Have I Been Pwned, which only ever gets five characters of a fingerprint.
 
 ## Worker profiles and reviews
 
@@ -81,19 +83,26 @@ The short version: **the customer pays everything when they accept a quote, Task
 
 ## Turning on live payments
 
-On 31 December 2026 the owner decided that TaskMate launches with live payments on. They open by themselves, once, when all of this is true:
+Live payments never open by themselves. A person opens them, once all of this is true:
 
-1. `supabase/needs-approval/6_pay_first.sql` has been run, and the website that goes with it is published.
+1. The pay-first update is in the database (done on 1 January 2027), and the website that goes with it is published.
 2. The live Stripe key and its webhook secret are in Netlify, for production only, and `STRIPE_LIVE_APPROVED` is `true`.
 3. Stripe has approved the account, Connect is on, the webhook is complete, and payouts from Stripe to TaskMate's own bank are **manual**. With automatic payouts Stripe would send TaskMate the money it is holding for unfinished jobs.
 
-`check-payments` runs at 20 minutes past each hour and asks Stripe about each of these (`startPayFirst` in `netlify/lib/readiness.mts`). If one is missing, nothing opens and it tries again an hour later. To open them sooner, go to Admin > Settings and type APPROVE LIVE PAYMENTS: the same checks are made. Either way sets `platform_settings.live_approved_at` and is written in the activity log. Until then nobody can book or be charged on the new website.
-
-They only open by themselves while `platform_settings.pay_first_at` is empty. Opening them fills it in, so a later pause is never undone. Do not set `live_approved_at` by hand in SQL: that would skip the Stripe checks.
+An administrator then goes to Admin > Settings, types APPROVE LIVE PAYMENTS and writes a note. The server asks Stripe about each of these first (`missingForApproval` in `netlify/lib/readiness.mts`) and refuses if one is missing. Approving sets `platform_settings.live_approved_at` and is written in the activity log. Until then nobody can book or be charged. Do not set `live_approved_at` by hand in SQL: that would skip the Stripe checks.
 
 "Pause live payments" in Admin > Settings stops new checkouts and new payments to workers. Refunds and cancellations keep working. Only an administrator can open them again.
 
 When moving TaskMate's own earnings to its bank, never take out more than the available balance less the amount Admin > Overview says is being held.
+
+## Messages
+
+A worker can ask about an open job, and a customer can answer workers who quoted, asked or were booked. The rules are in the database (`send_message`, `conversation`), so the website cannot get around them.
+
+- Until a worker has accepted the booked job, messages, quotes, job posts and profiles with phone numbers, email addresses, links or payment details are stopped. The member sees why and can change the text. Afterwards contact details are fine, but paying outside TaskMate is still stopped.
+- Five stopped attempts in 24 hours pause that member's messages for a day. Nobody can send more than 15 messages a minute.
+- Stopped and flagged text is in Admin > Moderation. An administrator can allow it, warn the member, pause their messages or suspend the account. Every decision is recorded.
+- Members see new messages only on the website. No email or text is sent.
 
 ## When a membership ends
 
@@ -103,9 +112,9 @@ When moving TaskMate's own earnings to its bank, never take out more than the av
 
 ## Settings
 
-Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVE_APPROVED`.
+Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVE_APPROVED`, `SMTP_USER`, `SMTP_PASS`.
 
-`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production uses the live pair; every other context uses the test pair.
+`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production has to use the live pair and every other context the test pair. Since 1 January 2027 `STRIPE_SECRET_KEY` is the live key in production and a test key everywhere else. The same is true of `STRIPE_WEBHOOK_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`, which previews do not need at all. Previews hold made-up placeholders for those two. Never use an ordinary word as a placeholder: Netlify looks for every secret value in the code and stops the build if it finds one.
 
 ## Previews
 
@@ -119,7 +128,20 @@ To test previews against a real database and Stripe's test mode instead, create 
 
 ## Email
 
-Confirmation and password emails are sent by Supabase, not by this website, so Netlify needs no email settings. Supabase's built-in sender only delivers to people on the Supabase team. Customers get emails only after an SMTP server is added in Supabase > Authentication > Emails > SMTP Settings. Keep the SMTP password there and never in this repository, which is public.
+There are two kinds, and both can use the same email account.
+
+- **Confirmation and password emails** are sent by Supabase. Its built-in sender only delivers to people on the Supabase team, so customers get them only after an SMTP server is added in Supabase > Authentication > Emails > SMTP Settings. Keep the password there and never in this repository, which is public.
+- **News about jobs** is sent by `send-notices`, every five minutes: new quotes, unread messages (one email until they are read), payments, accepted and finished jobs, cancellations, refunds, problems, worker payments and failed membership payments. Names are short and the words of a message are never included. Booking and payment emails need update 6. Suspended and unconfirmed accounts get nothing.
+
+Set `SMTP_USER` and `SMTP_PASS` for production only. Without `SMTP_HOST` and `SMTP_PORT` it uses `smtp.gmail.com` on port `587`, where the password must be an app password. The connection must be encrypted before the login is sent. `EMAIL_FROM` and `ALERT_EMAIL` are optional. Until an account is set, nothing is sent and nothing is saved up for later.
+
+## Alerts and backups
+
+Each scheduled job writes down when it last worked (`netlify/lib/status.mts`, in the private Netlify Blobs store `taskmate-status`). The owner is emailed at most once a day about each problem: a job that failed or stopped, a page or Stripe message that broke, money that could not be moved, a failed refund, a bank dispute or a reported problem.
+
+`/api/health` answers 200 when every job has worked recently and 503 when one has not. Point an outside monitor at it, because TaskMate cannot email anyone if Netlify or the email account is down.
+
+`daily-backup` copies every table, account, photo and document at 3:40 am Brisbane time. See `docs/database.md`. Admin > Settings shows all of this, and has buttons for a test email and a backup.
 
 ## Daily tier review
 

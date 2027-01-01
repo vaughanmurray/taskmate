@@ -3,8 +3,8 @@ import { database, isMainProject, requireSameMode, run, stripeClient } from '../
 import { catchUp, closeCheckout, recordJobPayment, settleBooking, syncPayouts } from '../lib/payments.mts'
 import { refreshAccount } from '../lib/connect.mts'
 import { catchUpEvents } from '../lib/events.mts'
+import { alertOwner, watched } from '../lib/status.mts'
 import { catchUpInvoices, stopRenewals } from '../lib/membership.mts'
-import { startPayFirst } from '../lib/readiness.mts'
 
 const HOUR = 3_600_000
 /** Netlify stops scheduled work after 30 seconds. No new step starts after this, so the last one can finish. */
@@ -17,7 +17,12 @@ const MESSAGES_UNTIL = 10_000
  * The most important work comes first. Anything there was no time for is first in line an hour later.
  */
 export default async (_req: Request, context: Context) => {
-  if (!isMainProject(context)) return
+  if (isMainProject(context)) await watched('hourly-check', 'The hourly payment check', check)
+}
+
+/** Returns what went wrong, for the owner. One problem never stops the rest of the work. */
+async function check() {
+  const problems: string[] = []
   const started = Date.now()
   const hasTime = () => Date.now() - started < STOP_AFTER
   const db = database()
@@ -28,7 +33,10 @@ export default async (_req: Request, context: Context) => {
   const ago = (hours: number) => new Date(started - hours * HOUR).toISOString()
 
   const attempt = async (what: string, work: () => Promise<unknown>) => {
-    try { return await work() } catch (error) { console.error('Payment check', what, error) }
+    try { return await work() } catch (error) {
+      console.error('Payment check', what, error)
+      problems.push(`${what}: ${error instanceof Error ? error.message : error}`)
+    }
   }
   /** A few at a time: quicker than one by one, and well under Stripe's limits. Returns how many were reached. */
   const each = async <T,>(rows: T[], what: (row: T) => string, work: (row: T) => Promise<unknown>) => {
@@ -45,10 +53,11 @@ export default async (_req: Request, context: Context) => {
 
   // Switches the fixed booking fees on once, if that has never been decided. After that it does nothing, so switching them off on purpose is kept.
   await attempt('booking fees', () => run(db.rpc('svc_use_fixed_fees')))
-  await attempt('opening live payments', () => startPayFirst(stripe, db, livemode))
 
   // 1. Refunds, chargebacks, payments and memberships whose message never arrived.
   const missed = await attempt('missed events', () => catchUpEvents(stripe, db, daily ? 7 * 24 : 3, () => Date.now() - started < MESSAGES_UNTIL))
+  // Nothing is lost, but it means Stripe's messages are not reaching the website by themselves.
+  if (missed) await alertOwner('missed-events', 'messages from Stripe are arriving late', [`${missed} message${missed === 1 ? '' : 's'} from Stripe had to be fetched by the hourly check. They have all been handled.`, 'If you get this again tomorrow, open Settings in Admin and check the webhook.'])
 
   // 2. Worker money that could not be moved last time.
   const stuck = await run(
@@ -103,6 +112,7 @@ export default async (_req: Request, context: Context) => {
     if (account) await syncPayouts(stripe, db, id, account.id, livemode)
   })
   console.log(`Handled ${missed ?? 0} missed events, ${stuck.length} retries, ${due.length} refunds and worker payments due, ${unpaid.length} unpaid bookings, ${waiting.length} open checkouts, ${suspended.length} suspended members and ${reached} of ${accounts.length} payout accounts in ${((Date.now() - started) / 1000).toFixed(1)}s`)
+  return problems
 }
 
 export const config: Config = { schedule: '20 * * * *' }

@@ -1,4 +1,4 @@
--- FOR APPROVAL. This is the last update for launch. Run it BEFORE publishing the website that goes with it.
+-- FOR APPROVAL. This is the last update for launch. The published website already needs it.
 -- How to run it: Supabase > SQL Editor > paste everything > Run. If any line fails, nothing is changed.
 --
 -- UPDATE 6: customers pay when they accept a quote, and the worker is paid when the job is confirmed done.
@@ -8,8 +8,8 @@
 --      or a reported problem is settled, and every other condition in private.payout_block is met.
 --   2. Refunds that are owed after a cancellation are written down, so they are sent even if someone closes their browser.
 --   3. A lock on live payments that administrators can close and open again in Admin > Settings.
---      This update does not open it, because SQL cannot ask Stripe anything. The published website opens it once, at its next hourly
---      check, when Stripe has passed every check. An administrator can open it sooner in Admin > Settings, after the same checks.
+--      It stays closed after this update, and nothing opens it by itself: not this update, and not any version of the website.
+--      Only an administrator can open it, by typing APPROVE LIVE PAYMENTS in Admin > Settings, and only if Stripe passes every check.
 --   4. Administrators can hold a payout, confirm a job for a customer who stopped answering, change the booking fees and see reports.
 --   5. A permanent history of every payment: who did what, and what Stripe confirmed. Nobody can edit it, and only administrators can read it.
 --      The database also refuses to release a worker's share before the job is confirmed done, whatever the website asks.
@@ -18,7 +18,7 @@
 --   The one payment already made is marked as sent to its worker, because it was.
 --   6. Removes five old access rules that are exact duplicates of others, or that newer checked functions replaced.
 -- No account, job, booking, payment or other record is deleted, and no table, column or function is removed.
--- It works with the website from before it too: that one books with book_quote, as before, until the new website has opened live payments.
+-- From the moment it runs, nobody can book without paying first, even from a page that was left open.
 -- How to undo it: run undo/6_pay_first_undo.sql. It refuses once someone has used the new features.
 
 begin;
@@ -52,8 +52,9 @@ alter table public.platform_settings
   -- Empty means no real card may be charged and no real money may be sent to a worker.
   add column live_approved_at timestamptz,
   add column live_approved_by uuid references auth.users(id),
-  -- When the website with pay-first took over. From then on nobody can book the old way, from a page that was left open.
-  add column pay_first_at timestamptz;
+  -- When pay-first took over, which is now. Nobody can book the old way any more, from a page that was left open.
+  -- The website published on 31 December 2026 opens live payments by itself, but only while this is empty. So it must never be empty.
+  add column pay_first_at timestamptz not null default now();
 -- Already on in the live database. A database rebuilt from these files needs it too.
 update public.platform_settings set fixed_booking_fees = true where fixed_booking_fees is null;
 
@@ -340,24 +341,9 @@ begin
   perform private.require_service();
   if not exists (select 1 from public.admin_users where user_id = p_admin) then raise exception 'Administrator access required.'; end if;
   update public.platform_settings set live_approved_at = case when p_on then now() end, live_approved_by = case when p_on then p_admin end,
-    pay_first_at = case when p_on then coalesce(pay_first_at, now()) else pay_first_at end, updated_at = now() where id;
+    updated_at = now() where id;
   insert into public.admin_audit_log (admin_id, action, details)
     values (p_admin, case when p_on then 'approve_live_payments' else 'pause_live_payments' end, jsonb_build_object('note', p_note));
-end $$;
-
--- Opens live payments once, when the new website is published and Stripe has passed every check. The owner approved this on 29 and
--- 30 December 2026. After that only an administrator can pause them or open them again, so a pause is never undone from here.
-create function public.svc_start_pay_first(p_checks jsonb) returns boolean
-language plpgsql security definer set search_path = '' as $$
-declare v_admin uuid := (select user_id from public.admin_users order by created_at limit 1);
-begin
-  perform private.require_service();
-  update public.platform_settings set pay_first_at = now(), live_approved_at = case when stripe_livemode then now() end,
-    live_approved_by = case when stripe_livemode then v_admin end, updated_at = now() where pay_first_at is null and v_admin is not null;
-  if not found then return false; end if;
-  insert into public.admin_audit_log (admin_id, action, details) values (v_admin, 'approve_live_payments',
-    jsonb_build_object('note', 'Opened automatically after every Stripe check passed, as the owner approved on 29 and 30 December 2026.', 'checks', p_checks));
-  return true;
 end $$;
 
 -- ================================================================ what members see
@@ -690,7 +676,7 @@ begin
     execute format('grant execute on function %s to service_role', f);
   end loop;
   for f in select oid::regprocedure from pg_proc where pronamespace = 'public'::regnamespace and proname in
-    ('svc_start_pay_first','svc_release_payment','svc_money_due','svc_booking_total','svc_unpaid_bookings','svc_cancel_unpaid','svc_approve_live') loop
+    ('svc_release_payment','svc_money_due','svc_booking_total','svc_unpaid_bookings','svc_cancel_unpaid','svc_approve_live') loop
     execute format('revoke execute on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
   end loop;

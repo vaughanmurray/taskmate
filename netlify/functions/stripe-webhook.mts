@@ -1,10 +1,11 @@
-import type { Config } from '@netlify/functions'
+import type { Config, Context } from '@netlify/functions'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type Stripe from 'stripe'
 import { database, stripeClient } from '../lib/server.mts'
 import { handleEvent } from '../lib/events.mts'
+import { alertOwner } from '../lib/status.mts'
 
-export default async (req: Request) => {
+export default async (req: Request, context?: Context) => {
   const secret = Netlify.env.get('STRIPE_WEBHOOK_SECRET')
   const signature = req.headers.get('stripe-signature')
   if (!secret) return new Response('Webhook is not set up', { status: 503 })
@@ -33,6 +34,8 @@ export default async (req: Request) => {
     return new Response({ done: 'OK', already: 'Already processed', 'not-recorded': 'Not recorded' }[result])
   } catch (error) {
     console.error('Stripe webhook', event.type, event.id, error)
+    const told = alertOwner('webhook', 'a message from Stripe could not be handled', [`Stripe said: ${event.type} (${event.id}).`, String(error).slice(0, 300), 'Stripe sends it again, and the hourly check looks for it too.'])
+    context?.waitUntil?.(told)
     // A 500 makes Stripe send the event again later.
     return new Response('Could not process', { status: 500 })
   }

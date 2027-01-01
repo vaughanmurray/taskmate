@@ -31,6 +31,9 @@ export const unavailable = IS_PREVIEW && !SUPABASE_URL
  ? 'This is a preview of TaskMate. To protect real customers it is not connected to any accounts, jobs or payments.'
  : 'The account service did not load. Refresh the page and try again.';
 
+/** The website was published before the database update it needs. */
+export const BEHIND = 'This part of TaskMate is waiting for a database update. Nothing is lost. Please try again later.';
+
 /** Unwraps a Supabase reply and turns problems into errors with a readable message. */
 export async function ok(query) {
  if (!db) throw new Error(unavailable);
@@ -41,6 +44,7 @@ export async function ok(query) {
   if (error.code === '42501') throw new Error('You do not have permission to do that.');
   if (error.code === '23514') throw new Error('One of the fields is too short, too long or not valid. Please check the form.');
   console.error(error);
+  if (error.code === 'PGRST202') throw new Error(BEHIND);
   throw new Error(error.statusCode ? error.message : 'Something went wrong. Please try again.');
  }
  return data;

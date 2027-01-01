@@ -1,6 +1,4 @@
 import type Stripe from 'stripe'
-import type { SupabaseClient } from '@supabase/supabase-js'
-import { run } from './server.mts'
 import { EVENTS } from './events.mts'
 
 /** Everything Stripe needs before real customers can pay and workers can be paid. */
@@ -46,18 +44,3 @@ export const missingForApproval = (ready: Ready) => [
   ...whatIsMissing(ready),
   ready.payoutSchedule !== 'manual' && 'payouts from Stripe to your own bank are not set to manual',
 ].filter(Boolean) as string[]
-
-/**
- * Opens live payments once, the first time this version of the website runs, if every check above passes.
- * If one does not, nothing opens and the next hourly check tries again. It never undoes a pause by an administrator.
- */
-export async function startPayFirst(stripe: Stripe, db: SupabaseClient, livemode: boolean) {
-  const settings = await run(db.from('platform_settings').select('pay_first_at').single())
-  if (settings.pay_first_at) return
-  const ready = await readiness(stripe, livemode)
-  const missing = missingForApproval(ready)
-  if (missing.length) return console.error(`Live payments are not open yet: ${missing.join('; ')}`)
-  const { balanceCents: _, ...checks } = ready
-  await run(db.rpc('svc_start_pay_first', { p_checks: checks }))
-  console.log('Live payments are open')
-}

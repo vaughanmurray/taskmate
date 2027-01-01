@@ -1,17 +1,20 @@
 // Opens the real pages in a browser, on a computer-sized and a phone-sized screen, against the throwaway database.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 if (['plusPages', 'accounts'].includes(process.argv[2])) await import('./fake-stripe.mjs') // These scenarios need no Stripe key.
 import { chromium } from 'playwright'
-import { admin, API, atEnd, booking, call, check, deliver, eq, main, one, openJob, paidJob, payment, q, rpc, stripe, tokenFor, user, worker } from './lib.mjs'
+import { close, inbox, MAIL } from './fake-mail.mjs'
+import { admin, API, atEnd, booking, call, check, deliver, env, eq, main, one, openJob, paidJob, payment, q, rpc, scheduled, stripe, tokenFor, user, worker } from './lib.mjs'
 
 const PUBLIC = path.join(process.env.TEST_SITE ?? path.join(import.meta.dirname, '..'), 'public')
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml' }
 const SIZES = { computer: { width: 1280, height: 900 }, phone: { width: 390, height: 844 } }
-const ENDPOINT = { 'jobs/pay': 'pay-job', 'jobs/confirm': 'confirm-payment', 'jobs/settle': 'settle-job', admin: 'admin-payments' }
+const ENDPOINT = { 'jobs/pay': 'pay-job', 'jobs/confirm': 'confirm-payment', 'jobs/settle': 'settle-job', admin: 'admin-payments', 'admin/system/status': 'admin-system', 'admin/system/backup': 'admin-system', 'admin/system/test-email': 'admin-system' }
 
 const browser = await chromium.launch()
 atEnd(() => browser.close())
+atEnd(close)
 
 /** Serves the website from this folder, sends its /api calls to the real functions, and its database calls to the test database. */
 async function open(person, address, size = 'computer', host = 'taskmate.example') {
@@ -55,7 +58,7 @@ async function open(person, address, size = 'computer', host = 'taskmate.example
   const text = () => page.locator('body').innerText()
   return { page, problems, outside, text, waitText: (pattern) => page.waitForFunction((p) => new RegExp(p, 'i').test(document.body.innerText), pattern.source, { timeout: 25000 }).then(() => true, () => false),
     shot: async (name) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${size}.png`, fullPage: true }) },
-    fits: () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1) }
+    fits: () => page.evaluate((width) => document.documentElement.scrollWidth <= width + 1, SIZES[size].width) }
 }
 async function shows(what, view, size, ...patterns) {
   const text = await view.text(), missing = patterns.filter((p) => !p.test(text))
@@ -67,8 +70,15 @@ const member = (person, status, ending = false, product = 'worker_gold') => q(`i
 await main({
   /** Registering, confirming an email, logging in and asking for a new password. Supabase's answers are acted out; the accounts, rules and pages are real. */
   async accounts() {
-    const asked = []
+    const asked = [], stolen = []
+    let password = 'a-good-password'
     const signIn = async (view) => {
+      // The public list of stolen passwords. It is only ever told five characters.
+      await view.page.route('https://api.pwnedpasswords.com/**', (route) => {
+        stolen.push(route.request().url())
+        const bad = crypto.createHash('sha1').update('password123').digest('hex').toUpperCase()
+        return route.fulfill({ body: `0000000000000000000000000000000000A:0\r\n${route.request().url().endsWith(bad.slice(0, 5)) ? bad.slice(5) + ':251682' : ''}`, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
+      })
       await view.page.route('**/auth/v1/**', async (route) => {
         const url = new URL(route.request().url()), body = route.request().postDataJSON() ?? {}, what = url.pathname.split('/').at(-1)
         const reply = (status, json) => route.fulfill({ status, json, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
@@ -76,12 +86,21 @@ await main({
         asked.push([what, body, url.searchParams.get('redirect_to')])
         const found = body.email && await one('select id, email, email_confirmed_at as confirmed from auth.users where email = $1', [body.email])
         const person = (u) => ({ id: u.id, email: u.email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, identities: [{ id: '1' }], created_at: '2026-12-31T00:00:00Z' })
+        if (what === 'user') {
+          const { payload } = { payload: JSON.parse(Buffer.from(route.request().headers().authorization.split('.')[1], 'base64url').toString()) }
+          const me = await one('select id, email from auth.users where id = $1', [payload.sub])
+          if (body.password && route.request().method() === 'PUT') {
+            if (body.password === password) return reply(422, { error_code: 'same_password', msg: 'same' })
+            password = body.password
+          }
+          return reply(200, person(me))
+        }
         if (what === 'signup') {
           if (found) return reply(200, { ...person(found), identities: [] })
           return reply(200, person(await one('insert into auth.users (email, email_confirmed_at, raw_user_meta_data) values ($1, null, $2) returning id, email', [body.email, body.data])))
         }
         if (what === 'token') {
-          if (!found || body.password !== 'a-good-password') return reply(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' })
+          if (!found || body.password !== password) return reply(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' })
           if (!found.confirmed) return reply(400, { error_code: 'email_not_confirmed', msg: 'Email not confirmed' })
           return reply(200, { access_token: await tokenFor(found.id), refresh_token: 'x', token_type: 'bearer', expires_in: 20000, expires_at: Math.floor(Date.now() / 1000) + 20000, user: person(found) })
         }
@@ -119,6 +138,39 @@ await main({
       check(`${start}: asking for a new password never says whether the account exists`, await view.waitText(/If that email has a TaskMate account/) && asked.at(-1)[0] === 'recover')
       await login('a-good-password')
       check(`${start}: is logged in`, await view.waitText(/Welcome back to TaskMate/))
+
+      // Account settings on the Profile page.
+      const fill = async (values) => { for (const [name, value] of Object.entries(values)) await page.fill(`#modalcontent [name=${name}]`, value); await page.click('#modalcontent [type=submit]') }
+      await page.evaluate(() => { location.hash = '#profile' })
+      await page.waitForSelector('[data-action=askPassword]'); await view.shot('account-settings')
+      await page.click('[data-action=askPassword]'); await view.shot('change-password'); await fill({ current: 'not-it-at-all', password: 'a-better-password' })
+      check(`${start}: changing a password needs the current one`, await view.waitText(/Your current password is not correct/) && password === 'a-good-password')
+      await fill({ current: 'a-good-password', password: 'password123' })
+      check(`${start}: a password from a data leak is refused`, await view.waitText(/has appeared in a data leak/) && password === 'a-good-password')
+      eq(`${start}: only five characters of its fingerprint left the page`, [...new Set(stolen.map((u) => u.split('/range/')[1].length))], [5])
+      await fill({ current: 'a-good-password', password: 'a-better-password' })
+      check(`${start}: the password is changed`, await view.waitText(/Your password has been changed/) && password === 'a-better-password')
+      await page.click('[data-action=askEmail]'); await fill({ email: `new-${email}`, current: 'wrong-again' })
+      check(`${start}: changing the email needs the password`, await view.waitText(/Your current password is not correct/) && !asked.some(([w, b]) => w === 'user' && b.email === `new-${email}`))
+      await fill({ email: `new-${email}`, current: 'a-better-password' })
+      check(`${start}: a link is sent to the new email`, await view.waitText(/We sent a link to new-/) && asked.findLast(([w]) => w === 'user')[1].email === `new-${email}` && asked.findLast(([w]) => w === 'user')[2] === 'https://taskmate.example/')
+
+      // The link in a "forgot password" email, opened in a browser that is not logged in.
+      const reset = await open(null, '/', size), id = (await one('select id from auth.users where email = $1', [email])).id
+      await signIn(reset)
+      await reset.page.goto('about:blank')
+      await reset.page.goto(`https://taskmate.example/#access_token=${await tokenFor(id)}&expires_in=3600&refresh_token=x&token_type=bearer&type=recovery`)
+      check(`${start}: the link from the email asks for a new password`, await reset.waitText(/Choose a new password/))
+      eq(`${start}: the secret part of the link is gone from the address`, new URL(reset.page.url()).hash, '')
+      await reset.shot('recovery')
+      await reset.page.fill('#newpass', 'a-third-password'); await reset.page.click('#modalcontent [type=submit]')
+      check(`${start}: and saves it`, await reset.waitText(/Your password has been changed/) && password === 'a-third-password')
+      check(`${start}: with no errors`, !reset.problems.length && await reset.fits(), reset.problems)
+      for (const [link, says] of [['#error=access_denied&error_description=Email+link+is+invalid+or+has+expired', /That link did not work/], ['#message=Confirmation+link+accepted.+Please+proceed', /open the link we sent to your other address too/]]) {
+        const other = await open(null, '/' + link, size)
+        check(`${start}: a ${link.slice(1, 8)} link is explained`, await other.waitText(says) && !other.problems.length, other.problems)
+      }
+      password = 'a-good-password'
       if (start === 'customer') {
         await page.goto('https://taskmate.example/#post'); await page.waitForSelector('[data-form=post]')
         await page.fill('[data-form=post] [name=title]', 'Fix <img src=x onerror=window.hacked=1> gate')
@@ -346,6 +398,44 @@ await main({
     check('Admin says live payments are off, with no button to approve', /Live payments are off/.test(await settings.text()) && !await settings.page.locator('[data-action="askLive"]').count())
   },
 
+  /** The new website on today's live database, which does not have update 7. Every admin page works there. */
+  async adminOnLiveDatabase() {
+    const boss = await admin(), view = await open(boss, '/admin')
+    const waiting = []
+    for (const tab of await view.page.$$eval('#tabs a', (links) => links.map((a) => a.hash.slice(1)))) {
+      view.problems.length = 0
+      await view.page.evaluate((h) => { location.hash = h }, tab)
+      await view.page.waitForFunction(() => { const t = document.querySelector('#view').innerText; return t.trim() && !/Loading…/.test(t) })
+      await view.page.waitForTimeout(400)
+      const text = await view.page.locator('#view').innerText()
+      if (/waiting for a database update/.test(text)) waiting.push(tab)
+      else check(`${tab} works`, !view.problems.length && !/went wrong|Unknown|is not/.test(text), { problems: view.problems, text: text.slice(0, 200) })
+    }
+    eq('no page waits for a database update', waiting, [])
+  },
+
+  /** Emails, backups and scheduled jobs in Admin > Settings. */
+  async adminSystem() {
+    const boss = await admin()
+    for (const size of ['computer', 'phone']) {
+      const view = await open(boss, '/admin.html#settings', size)
+      check(`Admin warns that no email account is connected (${size})`, await view.waitText(/No email account is connected/))
+      eq(`so there is no test email button (${size})`, await view.page.locator('[data-action=testEmail]').count(), 0)
+    }
+    Object.assign(env, MAIL)
+    await scheduled('review-tiers')
+    for (const size of ['computer', 'phone']) {
+      const view = await open(boss, '/admin.html#settings', size)
+      await view.waitText(/An email account is connected/)
+      await shows('which jobs have run', view, size, /Daily worker review: worked/, /Daily backup: has not run yet|backups? kept/)
+      await view.page.click('[data-action=testEmail]')
+      check(`a test email is sent (${size})`, await view.waitText(/A test email is on its way/) && inbox.at(-1).to === boss.email)
+      await view.page.click('[data-action=backupNow]')
+      check(`a backup is made and shown (${size})`, await view.waitText(/Backed up \d+ rows and 1 account\. 0 of 0 photos/) && await view.waitText(/[12] daily backups? kept/), await view.text())
+      await view.shot('admin-system')
+    }
+  },
+
   async memberships() {
     const [active, late, suspended, stopped] = await Promise.all(['Amy Active', 'Lou Late', 'Sid Suspended', 'Stu Stopped'].map((n) => user(n)))
     await member(active, 'active'); await member(late, 'past_due'); await member(suspended, 'active'); await member(suspended, 'active', false, 'customer_plus'); await member(stopped, 'active', true)
@@ -445,6 +535,75 @@ await main({
     check('booking fees can be changed', await view.waitText(/Booking fees saved/), (await view.text()).slice(0, 300))
     eq('only that one changed', (await one('select booking_fees f from platform_settings')).f.map((x) => x.fee_cents), [850, 1196, 1596, 2396, 3196, 3996, 4796])
 
+  },
+
+  /** A worker asks, the customer answers, a phone number is stopped, and an administrator decides. */
+  async messages() {
+    await Promise.all(['computer', 'phone'].map(async (size) => {
+      const customer = await user('Casey Customer'), person = await user('Wren Worker'), job = await openJob(customer, 12000)
+      const worker = await open(person, '/#job/' + job, size)
+      await worker.page.getByRole('link', { name: 'Ask the customer a question' }).click()
+      await worker.waitText(/No messages yet/)
+      const write = async (view, text) => { await view.page.fill('#text', text); await view.page.locator('[data-form=message] [type=submit]').click() }
+      await write(worker, 'Is the <b>post</b> set in concrete?')
+      check(`what was typed is sent and shown as text (${size})`, await worker.waitText(/Is the <b>post<\/b> set in concrete\?/) && await worker.page.inputValue('#text') === '', (await worker.text()).slice(0, 500))
+      const view = await open(customer, '/#customer', size)
+      await view.waitText(/Read 1 new message/)
+      await shows('the customer’s overview says there is a new message', view, size, /Read 1 new message/)
+      await view.page.locator('#tabs a', { hasText: 'Messages' }).click()
+      await view.waitText(/set in concrete/)
+      await shows('the list shows who wrote and about which job', view, size, /Wren W\./, /Repair a garden fence/, /set in concrete/)
+      await view.shot('messages')
+      await view.page.locator('.chats a').click()
+      await view.waitText(/Your message/)
+      await write(view, 'Yes, it is.')
+      await view.waitText(/Yes, it is\./)
+      check(`the unread number is gone once it is read (${size})`, await view.page.waitForFunction(() => ![...document.querySelectorAll('.count')].length).then(() => true, () => false))
+      check(`the answer appears for the worker without a refresh (${size})`, await worker.waitText(/Yes, it is\./))
+      await write(worker, 'Call me on 0412 345 678')
+      check(`a phone number is stopped, with the reason (${size})`, await worker.waitText(/Contact details can be exchanged once your job has been officially assigned/), (await worker.text()).slice(0, 600))
+      check(`and what was typed is still there to change (${size})`, await worker.page.inputValue('#text') === 'Call me on 0412 345 678')
+      await worker.shot('chat')
+      check(`nobody received it (${size})`, (await q("select 1 from messages where message_text like '%0412%'")).length === 0)
+      check(`a conversation fits the screen with no errors (${size})`, await worker.fits() && await view.fits() && !worker.problems.length && !view.problems.length, [worker.problems, view.problems])
+      const other = await open(await user('Nosy Neighbour'), `/#chat/${job}/${person.id}`, size)
+      check(`someone else cannot open the conversation (${size})`, !/concrete/.test(await other.text()), (await other.text()).slice(0, 300))
+      const wrong = await open(customer, '/#chat/not-a-job', size)
+      await shows('a broken link says so', wrong, size, /This conversation is not available/)
+      const quoting = await open(person, '/#job/' + job, size)
+      await quoting.page.fill('#amount', '110'); await quoting.page.fill('#message', 'Email wren@example.com for a better price'); await quoting.page.locator('[data-form=quote] [type=submit]').click()
+      check(`a quote with an email address is stopped (${size})`, await quoting.waitText(/This looks like it includes an email address/) && !(await q('select 1 from quotes where job_id = $1', [job])).length)
+      const posting = await open(customer, '/#post', size)
+      eq(`only Queensland can be chosen, because other states are refused (${size})`, await posting.page.locator('#state option').allInnerTexts(), ['QLD'])
+      await posting.page.fill('#title', 'Fix a squeaky gate'); await posting.page.selectOption('#cat', 'Handyman'); await posting.page.fill('#budget', '80'); await posting.page.fill('#suburb', 'Ipswich'); await posting.page.fill('#description', 'Text me on 0412 345 678 to arrange it')
+      await posting.page.locator('[data-form=post] [type=submit]').click()
+      check(`a job post with a phone number is not published (${size})`, await posting.waitText(/This looks like it includes a phone number/) && !(await q("select 1 from jobs where title = 'Fix a squeaky gate' and customer_id = $1", [customer.id])).length)
+    }))
+    const boss = await admin(), person = await user('Mal Member'), customer = await user('Cam Customer'), job = await openJob(customer, 5000)
+    await rpc(person, 'send_message', { p_job: job, p_text: 'Ring 0498 765 432 tonight' })
+    await shows('the administrator’s overview says something needs a look', await open(boss, '/admin.html'), 'computer', /messages or posts to review|message or posts to review/)
+    const view = await open(boss, '/admin.html#moderation')
+    await view.waitText(/0498 765 432/)
+    await shows('messages to review', view, 'computer', /Mal Member/, /Phone number/, /Nobody received it/)
+    await view.shot('admin-moderation')
+    await view.page.locator('tr', { hasText: '0498' }).getByRole('button', { name: 'Decide' }).click()
+    await view.page.selectOption('#how', 'warn'); await view.page.fill('#note', 'Please keep phone numbers out of messages.'); await view.page.locator('#modalcontent [type=submit]').click()
+    check('a warning is saved', await view.waitText(/shown to them on every page until they read it/), (await view.text()).slice(0, 400))
+    const warned = await open(person, '/#dashboard', 'phone')
+    check('the member sees it', await warned.waitText(/Please keep phone numbers out of messages/))
+    await warned.page.getByRole('button', { name: 'I have read this' }).click()
+    check('until they say they have read it', await warned.page.waitForFunction(() => !/keep phone numbers out/.test(document.body.innerText)).then(() => true, () => false))
+    await view.page.selectOption('#which', '2')
+    await view.waitText(/Keeps happening|Take action/)
+    await view.page.locator('tr', { hasText: 'Mal Member' }).getByRole('button', { name: 'Take action' }).click()
+    await view.page.selectOption('#how', 'restrict'); await view.page.fill('#note', 'A short break'); await view.page.locator('#modalcontent [type=submit]').click()
+    check('pausing their messages is saved', await view.waitText(/Their messages are paused/))
+    const paused = await open(person, '/#chat/' + job, 'phone')
+    check('and they can read but not write', await paused.waitText(/Sending messages is paused on your account/) && !(await paused.page.locator('[data-form=message]').count()) && await paused.fits())
+    await view.page.evaluate(() => { location.hash = 'accounts' }); await view.page.locator(`[data-action="member"][data-id="${person.id}"]`).waitFor()
+    await view.page.locator(`[data-action="member"][data-id="${person.id}"]`).click()
+    check('the account’s details list every decision', await view.waitText(/Decisions about this member/) && /Warned[\s\S]*|Messages paused/.test(await view.text()) && /A short break/.test(await view.text()))
+    eq('with no errors on any page', [view.problems, warned.problems, paused.problems], [[], [], []])
   },
 
   async adminSuspend() {

@@ -87,7 +87,7 @@ export default endpoint(async (req, context) => {
         readiness(stripe, livemode),
         stripe.prices.list({ lookup_keys: PLANS.map((p) => p.lookupKey), active: true }),
         stripe.products.list({ active: true, limit: 100 }),
-        run(db.from('platform_settings').select('stripe_livemode, live_approved_at, pay_first_at').single()),
+        run(db.from('platform_settings').select('stripe_livemode, live_approved_at').single()),
         // Events are only saved after their signature is checked, so one here proves the webhook and its secret work.
         run(db.from('stripe_events').select('event_type, created_at').eq('livemode', livemode).order('created_at', { ascending: false }).limit(1).maybeSingle()),
       ])
@@ -95,7 +95,6 @@ export default endpoint(async (req, context) => {
         ...ready,
         recordsLivemode: settings.stripe_livemode,
         approvedAt: settings.live_approved_at,
-        paused: Boolean(settings.pay_first_at) && !settings.live_approved_at,
         missingForApproval: missingForApproval(ready),
         lastEvent,
         prices: prices.data.map((p) => ({ key: p.lookup_key, amount: p.unit_amount, interval: p.recurring?.interval })),
@@ -112,7 +111,7 @@ export default endpoint(async (req, context) => {
       await log('switch_payment_mode', null, { livemode })
       return { livemode }
     }
-    // Opens live payments again after a pause. A person has to type the words, and it is written in the activity log.
+    // The only way live payments ever open. A person has to type the words, and it is written in the activity log.
     case 'approve-live': {
       const { words, note } = (await req.json()) as { words?: string; note?: string }
       if (words?.trim() !== APPROVE) throw new HttpError(400, `Type ${APPROVE} exactly to go ahead.`)

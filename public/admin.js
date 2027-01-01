@@ -1,15 +1,20 @@
 // The database and the server check administrator access on every request.
 // This page only displays what they return.
-import { $, api, closeModal, day, db, demo, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
+import { $, api, BEHIND, closeModal, day, db, demo, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
 
 const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['jobs','Jobs'],['bookings','Bookings'],['disputes','Disputes'],
- ['reviews','Reviews'],['documents','Worker documents'],['payments','Job payments'],['waiting_payouts','Payout eligibility'],['transfers','Transfers'],['payouts','Bank payouts'],
+ ['reviews','Reviews'],['moderation','Moderation'],['documents','Worker documents'],['payments','Job payments'],['waiting_payouts','Payout eligibility'],['transfers','Transfers'],['payouts','Bank payouts'],
  ['memberships','Memberships'],['membership_payments','Membership payments'],['reports','Reports'],['settings','Settings'],['log','Activity log']];
 let search = '', which = 0;
 // These lists have their own database functions and a choice of what to show.
 const VIEWS = {reviews:['admin_reviews', [['reported','Reported'],['hidden','Hidden'],['all','All reviews']]],
+ moderation:['admin_moderation', [['open','To review'],['all','Everything'],['people','People'],['history','Decisions']]],
  documents:['admin_credentials', [['waiting','Waiting to be looked at'],['all','All details']]]};
 const REASONS = {abusive:'Abusive', fraudulent:'Fake or dishonest', inappropriate:'Inappropriate', private_details:'Private details'};
+const FLAGS = {phone:'Phone number', email:'Email address', link:'Website link', social:'Social media or app', advertising:'Advertising', bank:'Payment details', bypass:'Paying or booking outside TaskMate', hidden:'Hidden contact details', cancelled_after_contact:'Cancelled after contact details were shared'};
+const SOURCE = {message:'Message', quote:'Quote', job:'Job post', profile:'Profile', cancellation:'Cancelled booking'};
+const DECISION = {approve:'Allowed', dismiss:'No action', warn:'Warned', restrict:'Messages paused', auto_restrict:'Messages paused automatically', lift:'Pause lifted', suspend:'Suspended', restore:'Restored'};
+const when = value => value ? new Date(value).toLocaleString('en-AU', {day:'numeric', month:'short', year:'numeric', hour:'numeric', minute:'2-digit'}) : '';
 // Document addresses are looked up here instead of being placed in the page.
 let rowsShown = [];
 
@@ -40,7 +45,7 @@ const LISTS = {
   ['Phone', r => esc(r.phone || '–')], ['Suburb', r => esc(r.suburb || '–')], ['Joined', r => day(r.created_at)],
   ['Status', r => r.suspended_at ? tag('Suspended', 'red') : r.confirmed ? tag('Active', 'green') : tag('Email not confirmed', 'grey')],
   ['Memberships', r => r.memberships.map(m => `<strong>${PRODUCT[m.product]}</strong> ${membershipTag(m)}<div class="meta">${plan(m)}. ${nextStep(m)}</div>${mode(m)}`).join('') || 'None'],
-  ['', r => button('askSuspend', r.suspended_at ? 'Restore' : 'Suspend', r, r.suspended_at ? 'secondary' : 'danger', `data-on="${r.suspended_at ? '' : '1'}" data-name="${esc(r.display_name)}"`)]
+  ['', r => button('askSuspend', r.suspended_at ? 'Restore' : 'Suspend', r, r.suspended_at ? 'secondary' : 'danger', `data-on="${r.suspended_at ? '' : '1'}" data-name="${esc(r.display_name)}"`) + button('member', 'Details', r)]
  ],
  workers:[
   ['Worker', r => `${esc(r.display_name)}${r.professional ? '<br>' + tag('★ Professional Gold', 'gold') : ''}`],
@@ -114,14 +119,34 @@ const LISTS = {
   ['Status', r => `${r.status === 'seen' ? tag('Seen', 'green') : r.status === 'declined' ? tag('Declined', 'red') : tag(r.document_path ? 'Waiting' : 'No document', 'grey')}${r.reviewed_by ? `<div class="meta">${esc(r.reviewed_by)}, ${day(r.reviewed_at)}</div>` : ''}${r.review_note ? `<div class="meta">${esc(r.review_note)}</div>` : ''}`],
   ['', r => r.document_path ? button('askDocument', 'Look at document', r) : '']
  ],
+ // Text that was stopped, or let through and noted. Each choice under "Show" has its own columns.
+ moderation:[
+  ['When', r => when(r.created_at)], ['From', r => `${esc(r.sender)}<div class="meta">${esc(r.sender_email)}${r.sender_role ? '<br>' + words(r.sender_role) : ''}</div>${r.suspended ? SUSPENDED : ''}${r.paused_until ? tag('Messages paused', 'red') : ''}`],
+  ['What was written', r => `<div class="pre">${esc(r.body)}</div><div class="meta">${SOURCE[r.source] ?? esc(words(r.source))}${r.recipient ? ' to ' + esc(r.recipient) : ''}${r.job ? ' · ' + esc(r.job) : ''}</div>`],
+  ['Why', r => `${r.reasons.map(x => tag(FLAGS[x] ?? words(x), 'grey')).join(' ')}<div class="meta">${r.source === 'cancellation' ? 'For your information' : r.blocked ? 'Stopped. Nobody received it.' : 'Sent, and noted'}</div>`],
+  ['Record', r => `${r.blocked_30d} stopped in 30 days<br>${r.warnings} warning${r.warnings === 1 ? '' : 's'}`],
+  ['Status', r => r.status === 'open' ? tag('Open', 'red') : `${tag(({approved:'Allowed', dismissed:'No action', actioned:'Acted on'})[r.status] ?? words(r.status), 'green')}<div class="meta">${esc(r.reviewed_by)}, ${day(r.reviewed_at)}</div>${(r.actions ?? []).map(a => `<div class="meta">${DECISION[a.action]}: ${esc(a.note)}</div>`).join('')}`],
+  ['', r => r.status === 'open' ? button('askFlag', 'Decide', r, '', `data-deliver="${r.blocked && r.source === 'message' ? 1 : ''}" data-blocked="${r.blocked ? 1 : ''}" data-name="${esc(r.sender)}" data-user="${esc(r.sender_id)}"`) : '']
+ ],
+ moderation_people:[
+  ['Member', r => `${esc(r.display_name)}<div class="meta">${esc(r.email)}</div>${r.repeat_offender ? tag('Keeps happening', 'red') : ''}`], ['Stopped, 30 days', r => r.blocked_30d, 'num'], ['About paying elsewhere', r => r.payment_attempts, 'num'],
+  ['Cancelled after contact', r => r.cancelled_after_contact, 'num'], ['Warnings', r => r.warnings, 'num'], ['Last', r => day(r.last_at)],
+  ['Status', r => r.suspended ? SUSPENDED : r.paused_until ? `${tag('Messages paused', 'red')}<div class="meta">Until ${when(r.paused_until)}</div>` : tag('Active', 'green')],
+  ['', r => button('askMember', 'Take action', r, 'secondary', `data-name="${esc(r.display_name)}" data-paused="${r.paused_until ? 1 : ''}" data-suspended="${r.suspended ? 1 : ''}"`) + button('member', 'Details', r)]
+ ],
+ moderation_history:[
+  ['When', r => when(r.created_at)], ['Member', r => esc(r.member)], ['Decision', r => `${tag(DECISION[r.action] ?? words(r.action), ['approve', 'dismiss', 'lift', 'restore'].includes(r.action) ? 'green' : 'red')}${r.until ? `<div class="meta">Until ${when(r.until)}</div>` : ''}${r.action === 'warn' ? `<div class="meta">${r.seen_at ? 'Read ' + day(r.seen_at) : 'Not read yet'}</div>` : ''}`],
+  ['Note', r => esc(r.note)], ['About', r => (r.reasons ?? []).map(x => tag(FLAGS[x] ?? words(x), 'grey')).join(' ') || '–'], ['By', r => esc(r.admin || 'TaskMate, automatically')]
+ ],
  log:[
   ['When', r => new Date(r.created_at).toLocaleString('en-AU')], ['Administrator', r => esc(r.admin)], ['Action', r => words(r.action)], ['Details', r => esc(Object.entries(r.details).filter(([, v]) => v !== null && v !== '').map(([k, v]) => `${words(k)}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', '))], ['Record', r => `<span class="meta">${esc(r.target_id)}</span>`]
  ]
 };
 
 async function overview(view) {
- const [o, m] = await Promise.all([rpc('admin_overview'), rpc('admin_money')]);
+ const [o, m, flags] = await Promise.all([rpc('admin_overview'), rpc('admin_money'), rpc('admin_moderation', {p_view:'open', p_search:''})]);
  view.innerHTML = `${o.settings.stripe_livemode ? '' : '<div class="warn">Money figures below are Stripe <strong>test</strong> payments. No real money has been taken.</div>'}
+  ${flags.length ? `<div class="warn"><strong>${flags.length === 200 ? '200 or more' : flags.length} message${flags.length === 1 ? '' : 's'} or posts to review.</strong> <a href="#moderation">Look at them</a></div>` : ''}
   <h2>People</h2><div class="grid4">${stat('Customers', o.customers)}${stat('Workers', o.workers)}${stat('Active workers', o.active_workers, 'Quoted or booked in 30 days')}${stat('Paying members', o.professional_members + o.plus_members, `${o.professional_members} worker Gold, ${o.plus_members} Customer Plus`)}</div>
   <h2>Revenue</h2><div class="grid4">${stat('Membership revenue', money(o.membership_revenue_cents), `After refunds. ${money(o.membership_revenue_cents - o.plus_revenue_cents)} worker Gold, ${money(o.plus_revenue_cents)} Customer Plus`)}${stat('Commission revenue', money(o.commission_revenue_cents), o.commission_gst_cents ? `Plus ${money(o.commission_gst_cents)} GST collected` : 'Finished jobs only, after refunds and before Stripe fees')}${stat('Refunds', money(o.refund_cents), `${o.refund_count} payment${o.refund_count === 1 ? '' : 's'}`)}${stat('Failed payments', o.failed_payments, 'Not yet paid')}</div>
   ${m.held_cents ? `<div class="notice">TaskMate is holding <strong>${money(m.held_cents)}</strong> that customers paid for jobs that are not finished. It is not TaskMate’s money to spend. <a href="#waiting_payouts">See what each one is waiting for</a></div>` : ''}
@@ -134,6 +159,7 @@ async function overview(view) {
 
 async function settings(view) {
  const {settings:s, fees} = await rpc('admin_overview');
+ if (!fees) throw new Error(BEHIND);
  view.innerHTML = `<div class="panel"><h2>Live payments</h2><div id="live"><p class="muted">Checking…</p></div></div>
   <div class="panel"><h2>Customer booking fees</h2><p>One fee for each range of job prices. A change applies to quotes accepted from then on. Bookings already made keep their fee. Customer Plus members pay no booking fee.</p>
    ${s.fixed_booking_fees === false ? `<div class="warn">The fixed fees are switched off, so customers are charged ${percent(s.booking_fee_bps)} of the job price, minimum ${money(s.booking_fee_min_cents)}. The fees below apply once they are switched on again.</div>` : ''}
@@ -143,7 +169,9 @@ async function settings(view) {
   <div class="panel"><h2>GST</h2><p>Commission percentages do not include GST. When this is on, GST is added on top of the commission for jobs completed from then on, and is recorded as already included in the booking fee. Turn it on only once TaskMate is registered for GST.</p>
    <form data-form="gst"><label class="check"><input type="checkbox" name="enabled" ${s.gst_enabled ? 'checked' : ''}> TaskMate is registered for GST</label><br>
    <label for="gstrate">GST rate (%)</label><input id="gstrate" name="rate" type="number" min="0" max="30" step="0.1" required value="${s.gst_rate_bps / 100}" style="max-width:140px">${formEnd('Save')}</form></div>
+  <div class="panel"><h2>Emails, backups and alerts</h2><div id="system"><p class="muted">Checking…</p></div></div>
   <div class="panel"><h2>Stripe</h2><div id="stripe"><p class="muted">Checking Stripe…</p></div></div>`;
+ drawSystem();
  let html, live = '<div class="warn">We could not ask Stripe whether it is ready.</div>';
  try {
   const x = await api('admin/payments/status');
@@ -168,11 +196,22 @@ async function settings(view) {
  if ($('stripe')) { $('stripe').innerHTML = html; $('live').innerHTML = live; }
 }
 
-/** The lock on real money. It opens by itself once, after this version is published and every check passes. */
+const JOB = {'hourly-check':'Hourly payment check', notices:'Sending emails', 'daily-backup':'Daily backup', 'tier-review':'Daily worker review'};
+async function drawSystem() {
+ const html = await api('admin/system/status').then(x => `<ul class="plain">
+   <li>${x.emailReady ? '✅ An email account is connected.' : '⚠️ <strong>No email account is connected</strong>, so members get no emails about their jobs and you get no alerts.'}</li>
+   ${x.jobs.map(j => `<li>${j.ok ? '✅' : '⚠️'} ${JOB[j.job]}: ${!j.lastRun ? 'has not run yet' : `${j.late ? 'stopped. It last ran' : j.ok ? 'worked' : 'had a problem'} ${when(j.lastRun)}`}.</li>`).join('')}
+   <li>${x.lastBackup ? `✅ ${x.backups} daily backup${x.backups === 1 ? '' : 's'} kept. Newest: ${when(x.lastBackup.replace(/^daily\/(.{13})(..).*/, '$1:$2Z'))}.` : '⚠️ No backup has been made yet.'}</li></ul>
+   ${x.emailReady ? '<button class="btn secondary" data-action="testEmail">Send me a test email</button>' : ''}<button class="btn secondary" data-action="backupNow">Back up now</button>`,
+  error => `<div class="error">${esc(error.message)}</div>`);
+ if ($('system')) $('system').innerHTML = html;
+}
+
+/** The lock on real money. Only an administrator can open it, and only when every check passes. */
 const liveSwitch = x => x.approvedAt
  ? `<div class="notice"><strong>Live payments were approved on ${day(x.approvedAt)}.</strong></div><p>Pausing stops new checkouts and new payments to workers. Refunds and cancellations keep working.</p><button class="btn danger" data-action="askLive">Pause live payments</button>`
  : `<div class="warn"><strong>Live payments are off.</strong> No real card can be charged and no worker can be sent real money.</div>${!x.livemode ? '<p>TaskMate is using Stripe’s test key, so there is nothing to approve yet.</p>'
-  : x.missingForApproval.length ? `<p>Before they can be approved:</p><ul>${x.missingForApproval.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : (x.paused ? '' : '<p>Everything is ready. They open by themselves at the next hourly check, at 20 minutes past the hour, or you can open them now.</p>') + '<button class="btn" data-action="askLive" data-on="1">Review and approve live payments</button>'}`;
+  : x.missingForApproval.length ? `<p>Before they can be approved:</p><ul>${x.missingForApproval.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : '<p>Stripe has passed every check. Live payments stay off until an administrator approves them here.</p><button class="btn" data-action="askLive" data-on="1">Review and approve live payments</button>'}`;
 
 const REPORT = [['Customers paid for jobs', 'customers_paid_cents', 'Job prices and booking fees'], ['Job prices', 'job_cents'], ['Booking fees', 'booking_fee_cents'], ['Refunded job prices', 'job_refunded_cents'], ['Refunded booking fees', 'booking_fee_refunded_cents'],
  ['Commission earned', 'commission_cents', 'Finished jobs only'], ['GST on commission', 'gst_cents'], ['Workers earned', 'worker_earned_cents'], ['Sent to workers', 'worker_sent_cents', 'Should match the line above'], ['Held for unfinished jobs', 'held_cents'], ['With a customer’s bank', 'with_bank_cents', 'Card disputes, open or lost'],
@@ -202,7 +241,7 @@ async function draw() {
   if (page === 'reports') return await reports(view);
   view.innerHTML = `<div class="panel"><h2>${TABS.find(t => t[0] === page)[1]}</h2>${page === 'log' ? '' : `<label for="find">Search</label><input id="find" value="${esc(search)}" placeholder="Name, email or job">`}${VIEWS[page] ? `<label for="which">Show</label><select id="which">${VIEWS[page][1].map(([, name], i) => `<option value="${i}"${i === which ? ' selected' : ''}>${name}</option>`).join('')}</select>` : ''}<div id="list"><p class="muted">Loading…</p></div></div>`;
   await drawList(page);
- } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`; }
+ } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message === 'Unknown list.' ? BEHIND : error.message)}</div></div>`; }
 }
 async function drawList(page) {
  const own = VIEWS[page];
@@ -216,7 +255,7 @@ async function drawList(page) {
  }
  if (page === 'memberships') for (const row of rows) row.suspended = Boolean(others.find(a => a.id === row.user_id)?.suspended_at);
  rowsShown = rows;
- if ($('list') && (location.hash.slice(1) === page)) $('list').innerHTML = table(LISTS[page], rows) + (rows.length === 200 ? '<p class="muted">Showing the first 200. Search to narrow this down.</p>' : '');
+ if ($('list') && (location.hash.slice(1) === page)) $('list').innerHTML = table(own && LISTS[`${page}_${own[1][which][0]}`] || LISTS[page], rows) + (rows.length === 200 ? '<p class="muted">Showing the first 200. Search to narrow this down.</p>' : '');
 }
 
 const form = (name, id, body, label, extra = '') => `<form data-form="${name}"><input type="hidden" name="id" value="${esc(id)}">${extra}${body}<label for="note">Note for the record</label><textarea id="note" name="note" rows="3" required maxlength="500"></textarea>${formEnd(label)}</form>`;
@@ -228,10 +267,29 @@ const refundResult = r => !r.cents ? 'The customer had already been refunded.' :
 /** What happened to the money after a decision, only as far as Stripe has confirmed it. */
 const settled = r => r.sentCents ? `${money(r.sentCents)} was sent to the worker.` : r.waiting ? `The worker has not been sent anything: ${r.waiting}.`.replace('..', '.') : r.refundDue ? 'The refund has not gone through yet. TaskMate tries again every hour.' : 'The refund was sent to the customer.';
 const done = async text => { closeModal(); await draw(); say(text); };
+/** A suspended member must not be charged again for a membership they cannot use. */
+async function afterSuspend(userId) {
+ let stopped;
+ try { ({stopped} = await api('admin/payments/stop-renewals', {userId})); }
+ catch (error) { await done(''); return say(`The account is suspended, but we could not check with Stripe that their membership is stopped: ${error.message} TaskMate tries again every hour. Check under Memberships.`, 'error'); }
+ await done(stopped ? 'Account suspended. Stripe confirmed that their membership will not be charged again.' : 'Account suspended. They have no membership that could be charged.');
+}
+const actionForm = (name, id, options, extra = '') => `<form data-form="${name}"><input type="hidden" name="id" value="${esc(id)}">${extra}<label for="how">Decision</label><select id="how" name="how" required><option value="">Choose</option>${options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+ <label for="days">Days, if you pause their messages (1 to 90)</label><input id="days" name="days" type="number" min="1" max="90" step="1" required value="3">
+ <label for="note">Note</label><textarea id="note" name="note" rows="3" required minlength="3" maxlength="500" aria-describedby="notehelp"></textarea><p class="meta note" id="notehelp">If you warn them, they see this note on every page until they say they have read it. Otherwise only administrators see it.</p>${formEnd('Save decision')}</form>`;
+const ACT = [['warn','Warn them. They see your note.'], ['restrict','Pause their messages'], ['suspend','Suspend their account']];
+const DECIDED = {approve:'Allowed.', dismiss:'Closed without action.', warn:'The warning is shown to them on every page until they read it.', restrict:'Their messages are paused.', lift:'They can send messages again.', restore:'Account restored.'};
 
 listen({
  closeModal,
  askSuspend: d => openModal(`<h2>${d.on ? 'Suspend' : 'Restore'} ${esc(d.name)}</h2><p>${d.on ? 'They cannot post, quote, book or buy while suspended. Nothing is deleted. If they pay for a membership, it stops renewing so their card is not charged again.' : 'They can use TaskMate again. A membership that was stopped stays stopped unless they turn it back on.'}</p>${form('suspend', d.id, '', d.on ? 'Suspend account' : 'Restore account', on(d))}`),
+ askFlag: d => openModal(`<h2>Decide what to do</h2><p>Written by ${esc(d.name)}.</p>${actionForm('flag', d.id, [['approve', d.deliver ? 'It is fine. Deliver the message.' : d.blocked ? 'It is fine. Let them post this text.' : 'It is fine'], ['dismiss','Close it without action'], ...ACT], `<input type="hidden" name="user" value="${esc(d.user)}">`)}`),
+ askMember: d => openModal(`<h2>${esc(d.name)}</h2>${actionForm('moderate', d.id, [...ACT.filter(x => x[0] !== 'suspend' || !d.suspended), ...(d.paused ? [['lift','Let them send messages again']] : []), ...(d.suspended ? [['restore','Restore their account']] : [])])}`),
+ async member(d) {
+  const m = await rpc('admin_member', {p_user:d.id}), line = (name, value) => `<div><dt>${name}</dt><dd>${value || '–'}</dd></div>`;
+  openModal(`<h2>${esc(m.name)}</h2><p class="muted">Private. For administrators only.</p><dl class="facts">${line('Email', esc(m.email))}${line('Phone', esc(m.phone))}${line('Suburb', esc([m.suburb, m.state].filter(Boolean).join(', ')))}${line('Joined', day(m.joined))}${line('ABN', esc(m.abn))}${line('Business name', esc(m.business_name))}${line('Payout account', m.payouts_ready ? 'Ready' : 'Not set up')}${line('Status', m.suspended ? 'Suspended' : m.paused_until ? 'Messages paused until ' + when(m.paused_until) : 'Active')}</dl>
+   <h3>Decisions about this member</h3>${m.history.length ? `<ul class="plain">${m.history.map(h => `<li><strong>${esc(DECISION[h.action] ?? words(h.action))}</strong> <span class="meta">${when(h.at)}, ${esc(h.admin || 'automatically')}</span><p>${esc(h.note)}</p></li>`).join('')}</ul>` : '<p class="muted">None.</p>'}`);
+ },
  askResolve: d => openModal(`<h2>Resolve dispute</h2>${form('resolve', d.id, d.paid === 'held'
   ? `<p>The worker has not been sent anything. Your decision sends the money straight away.</p><label for="how">Decision</label><select id="how" name="how"><option value="completed">The job was done. Send the worker their share.</option><option value="worker_fault">The worker is at fault. Refund everything, ${money(Number(d.job) + Number(d.fee))}.</option><option value="excluded">No one is at fault. Refund the ${money(d.job)} job price.</option></select>
     <label for="part">If the job was only partly done, refund this much of the job price first (AUD)</label><input id="part" name="part" type="number" min="0" max="${d.job / 100}" step="0.01" value="0"><p class="muted">Used only with the first choice. The worker gets their share of the rest.</p>`
@@ -268,6 +326,8 @@ listen({
  },
  askEndMembership: d => openModal(`<h2>${d.now ? 'End this membership now?' : 'Stop this membership renewing?'}</h2><p>${d.now ? 'The last payment did not go through, so there is no paid time left. Stripe stops trying the card and the unpaid bill is cancelled.' : 'The member keeps their benefits until the end of the time they paid for, and is not charged again.'}</p><div class="formerror"></div><button class="btn danger" data-action="endMembership" data-id="${esc(d.id)}">${d.now ? 'End membership' : 'Stop renewal'}</button>`),
  endMembership: async d => { const {ended} = await api('admin/payments/cancel-membership', {subscriptionId:d.id}); await done(ended ? 'The membership has ended and the card will not be charged again.' : 'Stripe confirmed that this membership will not renew.'); },
+ async testEmail() { say(`A test email is on its way to ${(await api('admin/system/test-email')).to}. Check the spam folder too.`); },
+ async backupNow() { const x = await api('admin/system/backup'); await drawSystem(); say(`Backed up ${x.rows} rows and ${x.users} account${x.users === 1 ? '' : 's'}. ${x.files - x.waiting} of ${x.files} photos and documents are in the backup.`); },
  askMode: d => openModal(`<h2>Switch to ${d.live ? 'live' : 'test'} records?</h2><p>Dashboards, tiers and memberships will count only ${d.live ? 'live' : 'test'} payments.</p><div class="formerror"></div><button class="btn" data-action="switchMode">Switch</button>`),
  switchMode: async () => { await api('admin/payments/use-current-mode'); await done('Payment mode updated.'); }
 }, {
@@ -276,11 +336,10 @@ listen({
  gst: async f => { await rpc('admin_update_gst', {p_enabled:Boolean(f.enabled), p_rate_bps:Math.round(Number(f.rate) * 100)}); await done('GST settings saved.'); },
  suspend: async f => { await rpc('admin_set_suspended', {p_user:f.id, p_suspended:Boolean(f.on), p_note:f.note});
   if (!f.on) return done('Account restored.');
-  let stopped;
-  try { ({stopped} = await api('admin/payments/stop-renewals', {userId:f.id})); }
-  catch (error) { await done(''); return say(`The account is suspended, but we could not check with Stripe that their membership is stopped: ${error.message} TaskMate tries again every hour. Check under Memberships.`, 'error'); }
-  await done(stopped ? 'Account suspended. Stripe confirmed that their membership will not be charged again.' : 'Account suspended. They have no membership that could be charged.');
+  await afterSuspend(f.id);
  },
+ flag: async f => { await rpc('admin_review_flag', {p_flag:f.id, p_action:f.how, p_note:f.note, p_days:Number(f.days)}); if (f.how === 'suspend') return afterSuspend(f.user); await done(DECIDED[f.how]); },
+ moderate: async f => { await rpc('admin_moderate_member', {p_user:f.id, p_action:f.how, p_note:f.note, p_days:Number(f.days)}); if (f.how === 'suspend') return afterSuspend(f.id); await done(DECIDED[f.how]); },
  resolve: async f => {
   const part = f.paid === 'held' && f.how === 'completed' ? Math.round(Number(f.part || 0) * 100) : 0;
   const back = part ? await api('admin/payments/refund-job', {bookingId:f.booking, amountCents:part, alreadyRefundedCents:Number(f.refunded)})

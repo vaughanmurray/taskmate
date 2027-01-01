@@ -8,3 +8,15 @@ const TEST = {url:'', key:''};
 // Netlify puts "--" in the address of every preview, and never in the address of the published website.
 export const IS_PREVIEW = location.hostname.includes('--') || ['localhost', '127.0.0.1'].includes(location.hostname);
 export const {url:SUPABASE_URL, key:SUPABASE_KEY} = IS_PREVIEW ? TEST : LIVE;
+
+// Browsers can block storage when a preview is shown inside another page, such as the Netlify dashboard, or in a private window.
+// The sample data would then be lost at every step. The name of the tab is never blocked and lasts as long, so it is used instead.
+if (IS_PREVIEW) {
+ try { void sessionStorage.length; } catch {
+  const MARK = 'taskmate-preview:', all = () => { try { return JSON.parse(window.name.startsWith(MARK) ? window.name.slice(MARK.length) : '{}'); } catch { return {}; } };
+  Object.defineProperty(window, 'sessionStorage', {configurable:true, value:{
+   getItem:key => all()[key] ?? null,
+   setItem:(key, text) => { window.name = MARK + JSON.stringify({...all(), [key]:String(text)}); }
+  }});
+ }
+}
