@@ -1,6 +1,6 @@
 # Review of update 6, for the owner's approval
 
-**Status on 1 January 2027: not run on the live database. It waits for the owner's explicit approval.** Supabase warned about destructive SQL, so the owner stopped it before anything ran and asked for this review again. It does not say which lines it means. They can only be the five `DROP POLICY` lines, the words "update or delete" in the trigger that *blocks* deleting, and the `UPDATE` lines. All of them are explained below.
+**Status on 1 January 2027: not run on the live database. The owner approved it on 1 January 2027, on condition that the live database still matches the backup right before it runs.** It matched, but Supabase needs its own yes answer and did not get one, so nothing ran. `supabase/needs-approval/6_run_this.sql` is the same update ready to paste, with that comparison inside. Before that, Supabase warned about destructive SQL, so the owner stopped it before anything ran and asked for this review again. It does not say which lines it means. They can only be the five `DROP POLICY` lines, the words "update or delete" in the trigger that *blocks* deleting, and the `UPDATE` lines. All of them are explained below.
 
 **Changed on 1 January 2027.** The earlier copy let the website open live card payments by itself at the next hourly check. The owner has since said that live payments need their explicit final approval. So that part was taken out: this copy opens nothing, and only an administrator can. If you already have the earlier copy, do not run it.
 

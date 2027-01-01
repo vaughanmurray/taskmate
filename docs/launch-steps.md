@@ -8,7 +8,7 @@ Do these in order. Each one names what you should see before going on. Nothing h
 
 **The backup for it is ready.** `taskmate-database-2027-01-01T1530.zip` was taken from the live database on 1 January 2027 and restored to an empty one. All 133 tables matched. Update 6 was then run on that copy: it deleted nothing and changed no existing value. If somebody registers or posts a job before it is run, take a new one first.
 
-Read `docs/update-6-review.md`. Then say that you approve it, and it is run for you with the safety check. Supabase asks you to confirm because of five old access rules that are removed. No records are. To run it yourself instead, paste the whole of `supabase/needs-approval/6_pay_first.sql` into Supabase > SQL Editor and press Run. It says DONE, or it changes nothing at all.
+Read `docs/update-6-review.md`. Then say that you approve it, and it is run for you with the safety check. Supabase then asks you to confirm, because of five old access rules that are removed. No records are. **Choose its own yes answer.** A typed answer does not count, and the update is then cancelled. To run it yourself instead, paste the whole of `supabase/needs-approval/6_run_this.sql` into Supabase > SQL Editor and press Run. It holds the approved file unchanged, with the comparison with the backup and the safety check around it. It says DONE, or it changes nothing at all. Run it only once.
 
 - SHA-256 of the approved file: `d54bdd98a4fb5db80b77d8a4e7543506c050babe3e80a20880d7266901ca6ed7`
 - The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pay_first_undo.sql`

@@ -65,7 +65,7 @@ netlify blobs:get database-backups NAME.zip --output NAME.zip
 
 ## The waiting change
 
-Two changes are waiting. **The owner is reviewing them, so do not run either without their explicit approval.**
+Two changes are waiting. The owner approved update 6 on 1 January 2027, provided live still matches the backup, and did not approve update 7. **Run neither without the owner.**
 
 - `6_pay_first.sql` is needed before anyone can book or pay. `docs/update-6-review.md` lists everything it changes. It was changed on 1 January 2027 so that live payments never open by themselves, so use only the newest copy.
 - `7_job_posting_limit.sql` is small and optional. It stops one account from posting more than 10 jobs a day. It can be run before or after update 6.
