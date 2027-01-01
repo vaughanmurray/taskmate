@@ -12,7 +12,7 @@ import { EVENTS } from '../netlify/lib/events.mts'
 const KEY = process.env.STRIPE_TEST_KEY ?? process.env.STRIPE_SECRET_KEY ?? ''
 if (!/^sk_test_/.test(KEY)) throw new Error('Set STRIPE_TEST_KEY to a Stripe TEST key. Nothing was run.')
 for (const name of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_ANON_KEY']) delete process.env[name]
-const SERVER = process.env.TEST_POSTGRES ?? 'postgres://postgres@127.0.0.1:54321/'
+export const SERVER = process.env.TEST_POSTGRES ?? 'postgres://postgres@127.0.0.1:54321/'
 if (!/@(127\.0\.0\.1|localhost)[:/]/.test(SERVER)) throw new Error('TEST_POSTGRES must be on this computer. Nothing was run.')
 
 export const stripe = new Stripe(KEY, { maxNetworkRetries: 4 })
@@ -51,6 +51,14 @@ const gateway = http.createServer(async (req, res) => {
       return send(200, { ...found, id: found.id, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '' })
     } catch { return send(401, { msg: 'invalid' }) }
   }
+  // What the server asks Supabase about accounts. Only its own secret key may.
+  if (req.url.startsWith('/auth/v1/admin/users')) {
+    const { payload } = await jwtVerify(req.headers.authorization?.slice(7), new TextEncoder().encode(SECRET)).catch(() => ({ payload: {} }))
+    if (payload.role !== 'service_role') return send(403, { msg: 'not allowed' })
+    const url = new URL(req.url, 'http://x'), [, one] = url.pathname.split('/users/'), page = Number(url.searchParams.get('page') || 1), size = Number(url.searchParams.get('per_page') || 50)
+    const found = await q(`select id, email, email_confirmed_at, created_at, raw_user_meta_data as user_metadata, '{"provider":"email"}'::jsonb as app_metadata from auth.users where $1::uuid is null or id = $1 order by created_at, id limit $2 offset $3`, [one ?? null, size, (page - 1) * size])
+    return one ? send(found.length ? 200 : 404, found[0] ?? { code: 404, error_code: 'user_not_found', msg: 'User not found' }) : send(200, { users: found, aud: 'authenticated' })
+  }
   const forward = http.request({ port: restPort, host: '127.0.0.1', path: req.url.replace('/rest/v1', ''), method: req.method, headers: { ...req.headers, host: 'x' } },
     (answer) => { res.writeHead(answer.statusCode, answer.headers); answer.pipe(res) })
   forward.on('error', (error) => send(502, { message: String(error) }))
@@ -65,7 +73,7 @@ export const WEBHOOK_SECRET = 'whsec_' + crypto.randomBytes(24).toString('hex')
 export const env = { STRIPE_SECRET_KEY: KEY, STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, SUPABASE_URL: API, SUPABASE_SERVICE_ROLE_KEY: await jwt({ role: 'service_role' }) }
 export const context = { deploy: { context: 'production' } }
 globalThis.Netlify = { env: { get: (key) => env[key] }, context }
-const load = (fn) => import(`${process.env.TEST_SITE ?? '..'}/netlify/functions/${fn}.mts`).then((m) => m.default)
+export const load = (fn) => import(`${process.env.TEST_SITE ?? '..'}/netlify/functions/${fn}.mts`).then((m) => m.default)
 
 export async function call(fn, user, body = {}, action) {
   const answer = await (await load(fn))(new Request('https://www.example.com/api/x', {
@@ -80,9 +88,10 @@ export async function hook(event, { secret = WEBHOOK_SECRET, timestamp } = {}) {
   const answer = await (await load('stripe-webhook'))(new Request('https://www.example.com/api/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': signature }, body: payload }))
   return `${answer.status} ${await answer.text()}`
 }
+export const scheduled = async (fn) => (await load(fn))(new Request('https://www.example.com/'), { site: { id: '88921930-563c-4b58-b327-33907f027933' } })
 export async function hourly() {
   const started = Date.now()
-  await (await load('check-payments'))(new Request('https://www.example.com/'), { site: { id: '88921930-563c-4b58-b327-33907f027933' } })
+  await scheduled('check-payments')
   return (Date.now() - started) / 1000
 }
 
@@ -129,6 +138,8 @@ export const feeFor = (cents) => [[30000, 4796], [25000, 3996], [20000, 3196], [
 export const service = createClient(API, anon, { global: { headers: { Authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY } }, auth: { persistSession: false } })
 export const server = async (fn, args) => rpc({ db: service }, fn, args)
 export async function openJob(customer, cents) {
+  // One customer makes many jobs here, and a real one may post 10 a day.
+  await q("update jobs set created_at = now() - interval '2 days' where customer_id = $1 and (select count(*) from jobs where customer_id = $1 and created_at > now() - interval '1 day') >= 9", [customer.id])
   const { data, error } = await customer.db.from('jobs').insert({ title: 'Repair a garden fence', description: 'Replace four broken palings please', category: 'Handyman',
     suburb: 'Ipswich', state: 'QLD', budget_cents: cents }).select('id').single()
   if (error) throw new Error('job: ' + error.message)

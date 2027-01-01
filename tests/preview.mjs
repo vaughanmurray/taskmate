@@ -15,8 +15,8 @@ let good = 0, bad = 0
 const check = (what, ok, detail) => { if (ok) { good++; console.log('ok', what) } else { bad++; console.log('FAIL', what, detail === undefined ? '' : JSON.stringify(detail).slice(0, 900)) } }
 
 const browser = await chromium.launch()
-async function open(host, address, size = 'computer') {
-  const page = await (await browser.newContext({ viewport: SIZES[size], locale: 'en-AU', isMobile: size === 'phone', hasTouch: size === 'phone' })).newPage()
+async function open(host, address, size = 'computer', context = null) {
+  const page = await (context ?? await browser.newContext({ viewport: SIZES[size], locale: 'en-AU', isMobile: size === 'phone', hasTouch: size === 'phone' })).newPage()
   page.setDefaultTimeout(8000)
   const problems = [], outside = [], loaded = []
   page.on('pageerror', (e) => problems.push(e.message))
@@ -34,7 +34,7 @@ async function open(host, address, size = 'computer') {
   const sees = async (what, ...patterns) => {
     for (const p of patterns) await page.waitForFunction(([s, f]) => new RegExp(s, f).test(document.body.innerText), [p.source, p.flags], { timeout: 6000 }).catch(() => {})
     const now = await text(), missing = patterns.filter((p) => !p.test(now)).map(String)
-    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+    const fits = await page.evaluate((width) => document.documentElement.scrollWidth <= width + 1, SIZES[size].width)
     check(`${what} (${size})`, !missing.length && !problems.length && fits, { missing, problems, fits, text: missing.length ? now.slice(0, 600) : '' })
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${what.replace(/\W+/g, '-').slice(0, 60)}-${size}.png` })
   }
@@ -109,9 +109,9 @@ const tests = {
       for (const [address, ...patterns] of pages) { await v.go(address); await v.sees(`${who ?? 'visitor'} ${address}`, ...patterns) }
       quiet(`${who ?? 'visitor'} ${size}`, v)
     }
-    const customer = [['customer', /Open jobs/], ['jobs', /Sand a timber floor/], ['post', /Publish job/], ['bookings/customer', /Mow and edge/, /A problem was reported/], ['payments', /\$367\.96/, /Receipt/], ['plus', /Join Customer Plus/], ['workers', /Featured professionals/, /Jordan S\./], ['profile', /Your profile/]]
+    const customer = [['customer', /Open jobs/], ['jobs', /Sand a timber floor/], ['post', /Publish job/], ['bookings/customer', /Mow and edge/, /A problem was reported/], ['messages/customer', /Jordan S\./, /old footing/], ['payments', /\$367\.96/, /Receipt/], ['plus', /Join Customer Plus/], ['workers', /Featured professionals/, /Jordan S\./], ['profile', /Your profile/]]
     const worker = [['dashboard', /18%/, /Bronze/, /Your payout account is ready/], ['browse', /Sand a timber floor/], ['quotes', /My quotes/, /Mow and edge/], ['bookings/worker', /Mow and edge/], ['membership', /\$179/, /11\.9%/], ['profile', /Public liability/]]
-    const admin = [['overview', /TaskMate is holding/, /test/], ['accounts', /Casey Sample/], ['workers', /Jordan Sample/], ['jobs', /Paint a small bedroom/], ['bookings', /Move a couch/], ['disputes', /single coat/, /Resolve/], ['reviews', /Nothing to show/], ['documents', /Nothing to show/],
+    const admin = [['overview', /TaskMate is holding/, /test/], ['accounts', /Casey Sample/], ['workers', /Jordan Sample/], ['jobs', /Paint a small bedroom/], ['bookings', /Move a couch/], ['disputes', /single coat/, /Resolve/], ['reviews', /Nothing to show/], ['moderation', /Robin Sample/, /Nobody received it/], ['documents', /Nothing to show/],
       ['payments', /Clean a two-bedroom unit/], ['waiting_payouts', /A reported problem is being reviewed/], ['transfers', /Sent to worker/], ['payouts', /Nothing to show/], ['memberships', /Worker Gold|Professional/i], ['membership_payments', /\$179/], ['reports', /job payments add up/], ['log', /Nothing to show/], ['settings', /not in the sample preview/]]
     await Promise.all(['computer', 'phone'].flatMap((size, i) => [[null, [['browse', /Sand a timber floor/], ['workers', /Morgan S\./], ['plus', /\$47\.96/], ['membership', /18%/], ['post', /Log in to continue/]]], ['Customer', customer], ['Worker (Bronze)', worker], ['Worker (paid Gold)', [['dashboard', /14%/, /Protected by your Gold membership/]]], ['Administrator', admin]]
       .map(([who, pages]) => visit(who, pages, size, [PREVIEW, AGENT][i]))))
@@ -162,6 +162,49 @@ const tests = {
         quiet('new job', v)
       })(),
     ])
+  },
+
+  /** Asking a question, an answer, a phone number that is stopped, and the administrator's decision. */
+  async messages() {
+    await Promise.all(['computer', 'phone'].map(async (size) => {
+      const v = await open(PREVIEW, '/', size), JOB = 'Repair a garden fence', write = async (text) => { await v.page.fill('#text', text); await v.press('Send message') }
+      await v.as('Worker (Bronze)'); await v.go('browse'); await v.card(JOB).getByRole('link').click()
+      await v.page.getByRole('link', { name: 'Message the customer' }).click()
+      await write('Can I park beside the fence?')
+      await v.sees('a message is sent', /Can I park beside the fence\?/)
+      await write('Ring me on 0412 345 678')
+      await v.sees('a phone number is stopped', /This looks like it includes a phone number/)
+      await v.as('Customer')
+      await v.sees('the customer is told about new messages', /Read 2 new messages/)
+      await v.go('messages/customer'); await v.page.locator('.chats a', { hasText: 'Robin S.' }).click()
+      await v.sees('and reads it', /Can I park beside the fence\?/)
+      await write('Yes, on the grass.')
+      await v.sees('and answers', /Yes, on the grass\./)
+      await v.as('Administrator'); await v.go('moderation')
+      await v.press('Decide', v.page.locator('tr', { hasText: '0412' })); await v.page.selectOption('#how', 'warn'); await v.page.fill('#note', 'Sample warning'); await v.press('Save decision')
+      await v.sees('the administrator warns the worker', /shown to them on every page until they read it/)
+      await v.as('Worker (Bronze)')
+      await v.sees('who sees the warning', /Sample warning/)
+      await v.press('I have read this')
+      await v.go('messages/worker')
+      await v.sees('and the answer', /Yes, on the grass\./)
+      check(`the warning is gone (${size})`, !/Sample warning/.test(await v.text()))
+      quiet('messages ' + size, v)
+    }))
+  },
+
+  /** Netlify shows previews inside another page, where browsers can refuse storage. The sample choices must still be kept between pages. */
+  async blockedStorage() {
+    const context = await browser.newContext({ viewport: SIZES.computer })
+    await context.addInitScript(() => { if (location.hostname.includes('--')) for (const name of ['sessionStorage', 'localStorage']) Object.defineProperty(window, name, { configurable: true, get() { throw new DOMException('Access is denied', 'SecurityError') } }) })
+    const v = await open(PREVIEW, '/', 'computer', context)
+    await v.sees('with storage refused the preview still opens', /Preview with sample data/, /Repair a garden fence/)
+    await v.as('Customer')
+    await v.sees('and remembers who was chosen', /Compare 2 quotes/)
+    await v.as('Administrator')
+    await v.sees('also on the administrator page', /TaskMate is holding/)
+    quiet('storage refused', v)
+    await context.close()
   },
 
   async publishedWebsite() {

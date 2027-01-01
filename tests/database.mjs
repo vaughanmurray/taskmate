@@ -1,5 +1,5 @@
 // Commission rules, permissions and private information. Uses the throwaway database only, apart from the last few checks.
-import { admin, booking, call, feeFor, openJob, server, check, context, env, eq, hook, main, one, payment, q, refused, rpc, service, sql, user, visitor } from './lib.mjs'
+import { admin, booking, call, feeFor, hourly, openJob, server, check, context, env, eq, hook, main, one, payment, q, refused, rpc, service, sql, user, visitor } from './lib.mjs'
 
 const NEXT = process.env.TEST_TEMPLATE !== 'taskmate_live'
 const tier = (person, rank) => q(`insert into worker_tiers (worker_id, tier_rank, last_reviewed_at, grace_started_at, grace_ends_at) values ($1, $2, now(), now(), now() + interval '20 days')
@@ -211,27 +211,20 @@ await main({
     eq('an administrator can confirm for a customer who stopped answering', (await one('select stage from bookings where id = $1', [slow.id])).stage, 'completed')
   },
 
-  /** The website from before pay-first keeps working on this database until the new one takes over. */
+  /** A page left open from before pay-first, and jobs that were finished and paid the older way. */
   async olderWebsite() {
-    const customer = await user('Casey Customer'), person = await user('Wren Worker')
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
     const quoteFor = async (cents) => rpc(person, 'submit_quote', { p_job: await openJob(customer, cents), p_amount_cents: cents, p_message: 'I can do this one' })
-    const id = await rpc(customer, 'book_quote', { p_quote: await quoteFor(20000), p_total_cents: 23196 }), b = { id }
-    const seen = async () => (await rpc(person, 'my_bookings')).find((x) => x.id === id)
-    eq('it books without payment, as before', [(await seen()).stage, await payment(b) ?? null], ['pending', null])
-    await rpc(person, 'respond_to_booking', { p_booking: id, p_accept: true })
-    await rpc(person, 'start_booking', { p_booking: id }); await rpc(person, 'mark_booking_done', { p_booking: id })
-    await rpc(customer, 'confirm_booking_done', { p_booking: id })
-    const p = await payment(b)
-    eq('the payment is made when the job is confirmed', [p.status, p.amount_cents, p.booking_fee_cents, p.commission_cents], ['pending', 20000, 3196, 3600])
-    eq('paid the older way', await server('svc_record_job_payment', { p_payment: p.id, p_intent: 'pi_old', p_charge: 'ch_old', p_amount: 23196, p_fee: 100, p_transfer: 'tr_old', p_receipt: null, p_livemode: false }), 'paid')
-    check('it counts as already sent, so the new website never sends it twice', (await payment(b)).released_at && !(await server('svc_money_due', { p_livemode: false })).length)
     const next = await quoteFor(5000)
-    eq('the new website takes over', [await server('svc_start_pay_first', { p_checks: {} }), await server('svc_start_pay_first', { p_checks: {} })], [false, false])
-    const boss = await admin()
-    eq('once there is an administrator, and only once', [await server('svc_start_pay_first', { p_checks: { chargesEnabled: true } }), await server('svc_start_pay_first', { p_checks: {} })], [true, false])
-    await refused('a page left open cannot book without paying any more', () => rpc(customer, 'book_quote', { p_quote: next, p_total_cents: 6196 }), /Refresh the page/)
-    check('and it is in the activity log', (await one("select details d from admin_audit_log where action = 'approve_live_payments'")).d.checks.chargesEnabled)
-    await refused('a member cannot do this', () => rpc(boss, 'svc_start_pay_first', { p_checks: {} }), /permission denied/)
+    await refused('an old page cannot book without paying', () => rpc(customer, 'book_quote', { p_quote: next, p_total_cents: 6196 }), /Refresh the page/)
+    eq('and nothing was booked', [(await q('select 1 from bookings')).length, (await one('select status from quotes where id = $1', [next])).status], [0, 'pending'])
+    const b = await booking(customer, person, 20000, 'unpaid'), p = await payment(b)
+    eq('paid the older way, with the worker’s share in the same step', await server('svc_record_job_payment', { p_payment: p.id, p_intent: 'pi_old', p_charge: 'ch_old', p_amount: 23196, p_fee: 100, p_transfer: 'tr_old', p_receipt: null, p_livemode: false }), 'paid')
+    check('it counts as already sent, so the website never sends it twice', (await payment(b)).released_at && !(await server('svc_money_due', { p_livemode: false })).length)
+    // The website published on 31 December 2026 opened live payments by itself while this was empty, by calling a function that no longer exists.
+    eq('the earlier website can no longer open live payments', [(await one('select pay_first_at is not null as taken from platform_settings')).taken, (await q("select 1 from pg_proc where proname = 'svc_start_pay_first'")).length], [true, 0])
+    await refused('and the mark that stops it cannot be emptied', () => q('update platform_settings set pay_first_at = null where id'), /not-null/)
+    check('an administrator still has the way to open them', await one("select 1 from pg_proc where proname = 'svc_approve_live'") && boss)
   },
 
   /** Nothing real can be charged or sent while live payments are closed. */
@@ -269,17 +262,16 @@ await main({
     eq('the server key cannot be used by a member', (await customer.db.rpc('svc_money_due', { p_livemode: true })).error?.code, '42501')
   },
 
-  /** At launch the website opens live payments by itself, but only after Stripe has passed every check, and it never undoes a pause. */
+  /** Real money waits for a person. Passing every Stripe check, and any number of hourly checks, opens nothing. */
   async launch() {
     const { EVENTS } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/events.mts`)
-    const { startPayFirst } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/readiness.mts`)
+    const { missingForApproval, readiness } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/readiness.mts`)
     const { requirePaymentsOpen } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/server.mts`)
     const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin()
     const job = await openJob(customer, 20000)
     const quote = await rpc(person, 'submit_quote', { p_job: job, p_amount_cents: 20000, p_message: 'I can do this one' })
     await q("insert into stripe_accounts (worker_id, stripe_account_id, payouts_enabled, details_submitted, livemode) values ($1, 'acct_local', true, true, true)", [person.id])
     await q('update platform_settings set stripe_livemode = true')
-    const state = () => one('select pay_first_at is not null as started, live_approved_at is not null as open from platform_settings')
     const open = () => requirePaymentsOpen(service, true).then(() => true, () => false)
     // Stands in for the live Stripe account, so each check can fail on its own.
     const account = (wrong = {}) => ({
@@ -289,31 +281,133 @@ await main({
       balance: { retrieve: async () => ({ available: [], pending: [] }) },
       balanceSettings: { retrieve: async () => ({ payments: { payouts: { schedule: { interval: wrong.schedule ?? 'manual' } } } }) },
     })
-    eq('the update itself opens nothing', [await state(), await open()], [{ started: false, open: false }, false])
+    const missing = async (wrong) => missingForApproval(await readiness(account(wrong), true))
+    eq('the update itself opens nothing', await open(), false)
     for (const [what, wrong] of Object.entries({ 'charges are off': { charges: false }, 'payouts are off': { payouts: false }, 'Connect is off': { connect: true }, 'there is no webhook': { webhook: 'none' },
       'the webhook is off': { webhook: 'disabled' }, 'the webhook misses a message': { events: EVENTS.slice(1) }, 'payouts to the bank are automatic': { schedule: 'daily' } })) {
-      await startPayFirst(account(wrong), service, true)
-      eq(`it stays closed while ${what}`, [await state(), await open()], [{ started: false, open: false }, false])
+      eq(`an administrator cannot open them while ${what}`, (await missing(wrong)).length, 1)
     }
     const secret = env.STRIPE_WEBHOOK_SECRET
     delete env.STRIPE_WEBHOOK_SECRET
-    await startPayFirst(account(), service, true)
-    eq('and while the webhook secret is missing', await state(), { started: false, open: false })
+    eq('or while the webhook secret is missing', (await missing()).length, 1)
     env.STRIPE_WEBHOOK_SECRET = secret
-    await startPayFirst(account(), service, true)
-    eq('it opens by itself once everything passes', [await state(), await open(), (await rpc(visitor, 'pricing')).payments_open], [{ started: true, open: true }, true, true])
+    eq('with everything ready there is nothing left to fix', await missing(), [])
+    await q('update platform_settings set stripe_livemode = false'); await hourly(); await q('update platform_settings set stripe_livemode = true')
+    eq('and still nothing opens by itself, hourly check included', [await open(), (await rpc(visitor, 'pricing')).payments_open, (await q("select 1 from admin_audit_log where action like '%live_payments'")).length], [false, false, 0])
+    await refused('so nobody can book', () => rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20000 + 3196 }), /not open yet/)
+    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Launch' })
+    eq('an administrator opens them', [await open(), (await rpc(visitor, 'pricing')).payments_open], [true, true])
     check('a customer can book straight away', await rpc(customer, 'choose_quote', { p_quote: quote, p_total_cents: 20000 + 3196 }))
     await server('svc_approve_live', { p_admin: boss.id, p_on: false, p_note: 'Stop' })
-    await startPayFirst(account(), service, true)
-    eq('the hourly check never undoes a pause', [await state(), await open()], [{ started: true, open: false }, false])
-    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Go' })
-    eq('an administrator can open them again', await open(), true)
-    // An administrator who does not want to wait for the hourly check.
-    await q('update platform_settings set pay_first_at = null, live_approved_at = null, live_approved_by = null')
-    await server('svc_approve_live', { p_admin: boss.id, p_on: true, p_note: 'Launch' })
-    eq('or open them before the first hourly check', [await state(), await open()], [{ started: true, open: true }, true])
-    eq('every change is written down', (await q("select action from admin_audit_log where action like '%live_payments' order by id")).map((x) => x.action),
-      ['approve_live_payments', 'pause_live_payments', 'approve_live_payments', 'approve_live_payments'])
+    await q('update platform_settings set stripe_livemode = false'); await hourly(); await q('update platform_settings set stripe_livemode = true')
+    eq('the hourly check never undoes a pause', await open(), false)
+    eq('every change is written down', (await q("select action from admin_audit_log where action like '%live_payments' order by id")).map((x) => x.action), ['approve_live_payments', 'pause_live_payments'])
+  },
+
+  /** Who may write to whom, what is stopped, and what nobody else can read. */
+  async messages() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), rival = await user('Rae Rival'), nosy = await user('Nosy Neighbour'), hirer = await user('Only Hires', 'customer')
+    const job = await openJob(customer, 10000)
+    const send = (who, text, to = null) => rpc(who, 'send_message', { p_job: job, p_text: text, p_worker: to })
+    const read = (who, to = null) => rpc(who, 'conversation', { p_job: job, p_worker: to })
+    const unread = async (who) => { const n = await rpc(who, 'my_notices'); return [n.unread_customer, n.unread_worker] }
+    await refused('a customer cannot write to a worker who never contacted them', () => send(customer, 'Hi there', person.id), /not available/)
+    await refused('someone with no worker access cannot write to a customer', () => send(hirer, 'Hi there'), /Activate worker access/)
+    eq('a worker asks about an open job', (await send(person, 'Is the post set in concrete?')).status, 'sent')
+    eq('the customer has one unread message, and the worker none', [await unread(customer), await unread(person)], [[1, 0], [0, 0]])
+    const seen = await read(customer, person.id)
+    eq('the customer reads it, with a short name and no contact details', [seen.messages.map((m) => [m.text, m.mine]), seen.other_name, seen.contact, seen.role], [[['Is the post set in concrete?', false]], 'Wren W.', null, 'customer'])
+    eq('which marks it as read', await unread(customer), [0, 0])
+    eq('and the customer answers', (await send(customer, 'Yes it is', person.id)).status, 'sent')
+    eq('the worker sees the customer’s short name only', [(await read(person)).other_name, (await rpc(person, 'my_conversations')).map((c) => [c.other_name, c.last, c.unread])], ['Casey C.', [['Casey C.', 'Yes it is', 0]]])
+    await send(rival, 'I could also look at this')
+    eq('a rival worker sees only their own messages', (await read(rival)).messages.map((m) => m.text), ['I could also look at this'])
+    await refused('asking for a rival’s conversation gives their own, never the other', async () => { const c = await read(rival, person.id); if (c.messages.length === 1 && c.worker_id === rival.id) throw new Error('own only') }, /own only/)
+    eq('a stranger sees no messages', [(await read(nosy)).messages, await rpc(nosy, 'my_conversations')], [[], []])
+    await refused('a visitor cannot read or write', () => rpc(visitor, 'conversation', { p_job: job }), /permission denied/)
+    for (const who of [nosy, person, visitor]) check('the messages table cannot be read or written directly', (await who.db.from('messages').select('*')).error?.code === '42501' && (await who.db.from('messages').insert({ job_id: job, sender_id: nosy.id, receiver_id: customer.id, message_text: 'x' })).error?.code === '42501')
+    await refused('an empty message', () => send(person, '   '), /up to 2,000/)
+    await refused('a very long message', () => send(person, 'a'.repeat(2001)), /up to 2,000/)
+    await send(person, '<img src=x onerror=alert(1)>')
+    const before = (await q('select 1 from messages')).length
+    const tries = ['Call me on 0412 345 678', 'wren at example dot com', 'Pay me cash and we skip the fee']
+    for (const text of tries) { const r = await send(person, text); check(`stopped: ${text}`, r.status === 'blocked' && r.warning.length > 40, r) }
+    eq('nothing that was stopped is delivered', (await q('select 1 from messages')).length, before)
+    eq('and each one is kept for review', (await q("select body from moderation_flags where sender_id = $1 and blocked", [person.id])).length, 3)
+    await send(person, 'My number is 0412345678')
+    const last = await send(person, 'Email me: wren@example.com')
+    check('five in a day pauses messages', last.attempts_left === 0 && last.paused_until, last)
+    eq('even for a harmless message', (await send(person, 'See you Friday')).status, 'paused')
+    check('the member is told', (await rpc(person, 'my_notices')).paused_until)
+    let quick = 0, slow = ''
+    for (let i = 0; i < 20 && !slow; i++) await send(rival, `Question number ${'abcdefghijklmnopqrst'[i]}`).then(() => quick++, (e) => { slow = e.message })
+    check('too many in a minute is refused', quick <= 15 && /very quickly/.test(slow), { quick, slow })
+    eq('a quote that shares a phone number is stopped and recorded', [(await rpc(rival, 'send_quote', { p_job: job, p_amount_cents: 9000, p_message: 'Ring 0412 345 678 to book' })).status, (await q('select 1 from quotes where worker_id = $1', [rival.id])).length, (await q("select 1 from moderation_flags where source = 'quote'")).length], ['blocked', 0, 1])
+    eq('a clean quote goes through', [(await rpc(rival, 'send_quote', { p_job: job, p_amount_cents: 9000, p_message: 'I can do this on Friday' })).status, (await q('select 1 from quotes where worker_id = $1', [rival.id])).length], ['sent', 1])
+    eq('a job post is checked before it is saved', [(await rpc(customer, 'check_public_text', { p_source: 'job', p_fields: ['Fix a gate', 'Text me on 0412 345 678'] })).status, (await rpc(customer, 'check_public_text', { p_source: 'job', p_fields: ['Fix a gate', 'It squeaks'] })).status], ['blocked', 'ok'])
+
+    // Once a job is booked, contact details may be shared. Payments still stay on TaskMate.
+    const friend = await user('Fern Friend')
+    await q("update profiles set phone = '0400 000 000' where id = $1", [customer.id])
+    const b = await booking(customer, friend, 10000, 'confirmed'), on = (who, text, to = null) => rpc(who, 'send_message', { p_job: b.job, p_text: text, p_worker: to })
+    eq('the assigned worker sees the customer’s phone number', (await rpc(friend, 'conversation', { p_job: b.job })).contact, { phone: '0400 000 000' })
+    eq('and can send their own', [(await on(friend, 'I am on 0412 345 678')).status, (await on(friend, 'Just do a bank transfer to my BSB instead')).status], ['sent', 'blocked'])
+    await rpc(friend, 'cancel_booking', { p_booking: b.id, p_reason_code: 'cannot_do_it' })
+    const after = await rpc(customer, 'conversation', { p_job: b.job, p_worker: friend.id })
+    eq('after a cancellation that number is hidden again', [after.contact, after.messages.at(-1).text], [null, null])
+    await rpc(customer, 'cancel_job', { p_job: b.job })
+    await refused('a cancelled job closes its conversations', () => on(friend, 'Hello?'), /closed/)
+    await q('update profiles set suspended_at = now() where id = $1', [rival.id])
+    await refused('a suspended member cannot write', () => send(rival, 'Hello'), /suspended/i)
+  },
+
+  /** One account cannot fill the public page with jobs. */
+  async jobLimit() {
+    const customer = await user('Casey Customer'), other = await user('Other Customer')
+    const post = (who) => who.db.from('jobs').insert({ title: 'Repair a garden fence', description: 'Replace four broken palings please', category: 'Handyman', suburb: 'Ipswich', state: 'QLD', budget_cents: 5000 })
+    const answers = await Promise.all(Array.from({ length: 14 }, () => post(customer)))
+    eq('ten go through and the rest are refused, even all at once', [answers.filter((a) => !a.error).length, answers.filter((a) => /up to 10 jobs a day/.test(a.error?.message)).length, (await q('select 1 from jobs where customer_id = $1', [customer.id])).length], [10, 4, 10])
+    eq('another customer is not affected', (await post(other)).error, null)
+    await q("update jobs set created_at = now() - interval '25 hours' where customer_id = $1", [customer.id])
+    eq('and a day later they can post again', (await post(customer)).error, null)
+  },
+
+  /** What an administrator can decide, and that the member feels it. */
+  async moderation() {
+    const customer = await user('Casey Customer'), person = await user('Wren Worker'), boss = await admin(), job = await openJob(customer, 10000)
+    const send = (text) => rpc(person, 'send_message', { p_job: job, p_text: text }), open = () => rpc(boss, 'admin_moderation', { p_view: 'open', p_search: '' })
+    const decide = (who, flag, action, note = 'Looked at it', days = 3) => rpc(who, 'admin_review_flag', { p_flag: flag, p_action: action, p_note: note, p_days: days })
+    for (const text of ['Call 0412 345 678', 'My email is wren@example.com', 'See www.example.com']) await send(text)
+    const list = await open()
+    eq('three to review, with who and why', [list.length, list[0].sender, list.map((f) => f.reasons[0]).sort()], [3, 'Wren Worker', ['email', 'link', 'phone']])
+    await refused('a member cannot see the list', () => rpc(person, 'admin_moderation', { p_view: 'open' }), /dministrator/)
+    await refused('or decide', () => decide(person, list[0].id, 'approve'), /dministrator/)
+    await refused('a decision needs a note', () => decide(boss, list[0].id, 'approve', ''), /note/)
+    const count = async () => (await q('select 1 from messages')).length
+    await decide(boss, list[0].id, 'approve')
+    eq('allowing a stopped message delivers it', await count(), 1)
+    await refused('it cannot be decided twice', () => decide(boss, list[0].id, 'dismiss'), /already been reviewed/)
+    await decide(boss, list[1].id, 'warn', 'Please keep contact details out of messages.')
+    const [warning] = (await rpc(person, 'my_notices')).warnings
+    eq('a warning reaches the member', warning.note, 'Please keep contact details out of messages.')
+    await rpc(customer, 'read_warning', { p_id: warning.id })
+    eq('someone else cannot mark it as read', (await rpc(person, 'my_notices')).warnings.length, 1)
+    await rpc(person, 'read_warning', { p_id: warning.id })
+    eq('the member can', (await rpc(person, 'my_notices')).warnings.length, 0)
+    await decide(boss, list[2].id, 'restrict', 'Two days off', 2)
+    eq('pausing stops their messages', (await send('Hello')).status, 'paused')
+    const act = (action) => rpc(boss, 'admin_moderate_member', { p_user: person.id, p_action: action, p_note: 'Decided' })
+    await act('lift')
+    eq('and lifting it lets them write', (await send('Hello')).status, 'sent')
+    await act('suspend')
+    await refused('a suspended member cannot write', () => send('Hello again'), /suspended/i)
+    await act('restore')
+    eq('a restored one can', (await send('Hello again')).status, 'sent')
+    await refused('an administrator cannot moderate themselves', () => rpc(boss, 'admin_moderate_member', { p_user: boss.id, p_action: 'lift', p_note: 'Myself' }), /own account/)
+    const member = await rpc(boss, 'admin_member', { p_user: person.id })
+    eq('the member’s page lists every decision', member.history.map((h) => h.action).sort(), ['approve', 'lift', 'restore', 'restrict', 'suspend', 'warn'])
+    eq('and the activity log has them too', (await q("select action from admin_audit_log order by id")).length >= 6, true)
+    eq('people and history can be listed', [(await rpc(boss, 'admin_moderation', { p_view: 'people', p_search: '' }))[0].display_name, (await rpc(boss, 'admin_moderation', { p_view: 'history', p_search: '' })).length], ['Wren Worker', 6])
   },
 
   async privateRecords() {

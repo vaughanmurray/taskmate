@@ -1,6 +1,7 @@
 import Stripe from 'stripe'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 import type { Context } from '@netlify/functions'
+import { alertOwner } from './status.mts'
 
 /** An error whose message is safe to show to the person using the site. */
 export class HttpError extends Error {
@@ -123,7 +124,11 @@ export function endpoint(fn: (req: Request, context: Context) => Promise<unknown
       return Response.json((await fn(req, context)) ?? { ok: true }, { headers })
     } catch (error) {
       if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status, headers })
-      console.error(new URL(req.url).pathname, error)
+      const { pathname } = new URL(req.url)
+      console.error(pathname, error)
+      // People still get their answer straight away. The email goes out after it.
+      const told = alertOwner('error' + pathname, 'something broke on the website', [`The website could not finish a request to ${pathname}.`, String(error).slice(0, 300), 'If it keeps happening, look at the function logs in Netlify.'])
+      if (context.waitUntil) context.waitUntil(told)
       return Response.json({ error: 'Something went wrong. Please try again.' }, { status: 500, headers })
     }
   }

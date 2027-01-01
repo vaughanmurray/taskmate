@@ -563,7 +563,6 @@ drop function public.svc_booking_total(uuid,boolean);
 drop function public.svc_cancel_unpaid(uuid);
 drop function public.svc_money_due(boolean);
 drop function public.svc_release_payment(uuid);
-drop function public.svc_start_pay_first(jsonb);
 drop function public.svc_unpaid_bookings(boolean);
 
 alter table public.bookings drop column awaiting_payment, drop column booking_fee_waived_cents;

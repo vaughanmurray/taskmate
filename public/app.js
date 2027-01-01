@@ -41,6 +41,8 @@ const CLOSED = '<div class="warn">Online payments are not open yet, so quotes ca
 let user = null;
 let profile = null;
 let isAdmin = false;
+/** Unread messages, warnings from TaskMate and any pause on sending messages. */
+let notices = null;
 
 const isWorker = () => ['worker','both'].includes(profile?.role);
 // A membership in one of these states can still be charged. In the overdue ones Stripe may be retrying the card.
@@ -150,7 +152,7 @@ function showAuth(screen, start) {
 }
 
 async function loadAccount() {
- user = null; profile = null; isAdmin = false; plus = null;
+ user = null; profile = null; isAdmin = false; plus = null; notices = null;
  if (!db) return;
  const {data} = await db.auth.getSession();
  if (!data.session) return;
@@ -189,7 +191,25 @@ async function suspendedPage(view) {
 }
 const cancelMembershipButton = (product, s) => `<button class="btn danger" data-action="askCancelMembership" data-product="${product}" data-now="${OVERDUE.includes(s.status) ? '1' : ''}">Cancel membership</button>`;
 
+const unread = side => notices?.['unread_' + side] ?? 0;
+const unreadTag = n => n ? ` <span class="count">${n > 99 ? '99+' : n}<span class="sr"> unread</span></span>` : '';
+const clock = value => new Date(value).toLocaleString('en-AU', {day:'numeric', month:'short', hour:'numeric', minute:'2-digit'});
+const pausedText = until => `Sending messages is paused on your account until ${clock(until)}, because of messages that looked like they shared contact or payment details. You can still read messages. If this is a mistake, please <a href="/contact">contact TaskMate</a>.`;
+
+/** Never holds up a page. A problem here only means the numbers are not shown. */
+async function loadNotices() {
+ if (!user) { $('notices').innerHTML = ''; return; }
+ const asked = user;
+ const found = await rpc('my_notices').catch(error => { console.error('Notices', error); return null; });
+ if (!found || user !== asked) return;
+ notices = found;
+ $('notices').innerHTML = `${notices.warnings.map(w => `<div class="warn"><strong>A message from TaskMate, ${day(w.at)}</strong><p class="pre">${esc(w.note)}</p><button class="btn small" data-action="readWarning" data-id="${esc(w.id)}">I have read this</button></div>`).join('')}
+  ${notices.paused_until ? `<div class="warn">${pausedText(notices.paused_until)}</div>` : ''}`;
+ for (const x of document.querySelectorAll('[data-unread]')) x.innerHTML = unreadTag(unread(x.dataset.unread));
+}
+
 function drawFrame(page) {
+ const at = page === 'chat' ? 'messages' : page;
  $('accountArea').innerHTML = user
   ? `<span>${esc(profile?.display_name || user.email)}</span>
      ${isAdmin ? '<a class="btn small secondary" href="/admin">Admin</a>' : ''}
@@ -199,13 +219,13 @@ function drawFrame(page) {
  $('home').href = '#' + (user ? home() : 'browse');
  $('switch').classList.toggle('hidden', !user);
  $('switch').innerHTML = Object.entries(DASHBOARDS).map(([id, d]) =>
-  `<a href="#${d.home}"${id === mode ? ' aria-current="true"' : ''}>${d.name}</a>`).join('');
- const bookings = ['bookings/' + mode, 'Bookings'];
+  `<a href="#${d.home}"${id === mode ? ' aria-current="true"' : ''}><span>${d.name}${id === mode ? '' : `<span data-unread="${id}">${unreadTag(unread(id))}</span>`}</span></a>`).join('');
+ const bookings = ['bookings/' + mode, 'Bookings'], messages = ['messages/' + mode, `Messages<span data-unread="${mode}">${unreadTag(unread(mode))}</span>`];
  const tabs = !user ? [['browse','Browse jobs'], ['workers','Find workers'], ['post','Post a job'], ['plus','Customer fees'], ['membership','Worker rates']]
-  : mode === 'customer' ? [['customer','Overview'], ['post','Post a job'], ['jobs','My jobs'], bookings, ['payments','Payments'], ['plus','Customer Plus'], ['workers','Find workers'], ['profile','Profile']]
-  : [['dashboard','Overview'], ['browse','Browse jobs'], ['quotes','My quotes'], bookings, ['membership','Membership'], ['profile', isWorker() ? 'Worker profile' : 'Profile']];
+  : mode === 'customer' ? [['customer','Overview'], ['post','Post a job'], ['jobs','My jobs'], bookings, messages, ['payments','Payments'], ['plus','Customer Plus'], ['workers','Find workers'], ['profile','Profile']]
+  : [['dashboard','Overview'], ['browse','Browse jobs'], ['quotes','My quotes'], bookings, messages, ['membership','Membership'], ['profile', isWorker() ? 'Worker profile' : 'Profile']];
  $('tabs').innerHTML = tabs.map(([id, name]) =>
-  `<a class="tab${id.split('/')[0] === page ? ' active' : ''}" ${id.split('/')[0] === page ? 'aria-current="page"' : ''} style="text-decoration:none" href="#${id}">${name}</a>`).join('');
+  `<a class="tab${id.split('/')[0] === at ? ' active' : ''}" ${id.split('/')[0] === at ? 'aria-current="page"' : ''} style="text-decoration:none" href="#${id}">${name}</a>`).join('');
  // On a phone the tabs scroll sideways, so bring the current one into view.
  const current = $('tabs').querySelector('.active');
  if (current) $('tabs').scrollLeft = current.offsetLeft - $('tabs').offsetLeft - 20;
@@ -322,7 +342,8 @@ const jobForm = (job = {}) => `
    <p class="meta" id="budgettotal" aria-live="polite">${budgetNote(job.budget_cents)}</p></div>
   <div class="field"><label for="suburb">Suburb *</label>
    <input id="suburb" name="suburb" required maxlength="100" value="${esc(job.suburb)}" placeholder="Ipswich"></div>
-  <div class="field"><label for="state">State *</label><select id="state" name="state">${options(STATES, job.state || profile?.state || 'QLD')}</select></div>
+  <div class="field"><label for="state">State *</label><select id="state" name="state" aria-describedby="statenote"><option>QLD</option></select>
+   <p class="meta note" id="statenote">Jobs are in Queensland only for now.</p></div>
   <div class="field"><label for="date">When needed?</label>
    <input id="date" name="date" type="date" min="${today()}" value="${esc(job.preferred_date)}"></div>
   ${job.id ? '' : `<div class="field"><label for="photos">Photos (up to ${MAX_PHOTOS})</label>
@@ -343,6 +364,9 @@ const paidOut = p => p.card_dispute ? 'The customer’s bank is disputing this p
  : `TaskMate has the customer’s payment. ${p.payout_block ?? 'Your share is about to be sent'}.`;
 /** Whether a customer's refund has been sent. */
 const refundText = p => p.refund_due ? 'Your refund is being sent to your card.' : p.refunded_cents ? `${money(p.refunded_cents + (p.booking_fee_refunded_cents ?? 0))} was refunded.` : '';
+
+/** A customer picks which worker to write to. A worker always writes to the customer. */
+const chatLink = (job, worker) => `#chat/${esc(job)}${worker ? '/' + esc(worker) : ''}`;
 
 function bookingCard(b) {
  const worker = b.role === 'worker', at = STEPS.findIndex(s => s[0] === b.stage), p = b.payment, id = `data-id="${esc(b.id)}"`;
@@ -391,7 +415,7 @@ function bookingCard(b) {
   ${worker && p?.net_cents != null && p.status !== 'cancelled' && b.stage !== 'cancelled' ? `<p class="meta">Commission ${percent(p.commission_rate_bps)}: ${money(p.commission_cents)}${p.gst_cents ? ` + GST ${money(p.gst_cents)}` : ''} · You receive ${money(p.net_cents)}</p>` : ''}
   ${b.my_review ? `<div class="review"><div class="meta">Your review of the ${worker ? 'customer' : 'worker'}${b.my_review.hidden ? ' · Hidden by TaskMate' : ''}</div>${stars(b.my_review.rating)}${b.my_review.comment ? `<p class="pre">${esc(b.my_review.comment)}</p>` : ''}</div>` : ''}
   ${b.their_review ? `<div class="review"><div class="meta">The ${worker ? 'customer' : 'worker'}’s review of you</div>${stars(b.their_review.rating)}${b.their_review.comment ? `<p class="pre">${esc(b.their_review.comment)}</p>` : ''}${reportLink(b.their_review)}</div>` : ''}
-  <div>${buttons}</div></article>`;
+  <div>${buttons}${b.stage === 'cancelled' ? '' : `<a class="btn small secondary" href="${chatLink(b.job_id, worker ? null : b.worker_id)}">Message the ${worker ? 'customer' : 'worker'}</a>`}</div></article>`;
 }
 
 function tierCards(tiers, currentRank, label = 'Your tier') {
@@ -413,6 +437,7 @@ const jobCard = j => `<article class="job">
  <span class="tag ${j.status === 'completed' ? 'green' : j.status === 'cancelled' ? 'grey' : j.status === 'disputed' ? 'red' : ''}">${JOB_LABEL[j.status]}</span>
  ${j.status === 'open' ? `<span class="tag green">${count(quotesWaiting(j), 'quote')}</span>` : ''}
  <div class="jobactions"><span></span><a class="btn secondary" href="#job/${esc(j.id)}">${j.status === 'open' ? 'Compare quotes' : 'View job'}</a></div></article>`;
+const messageTask = side => unread(side) ? [[`Read ${count(unread(side), 'new message')}`, side === 'customer' ? 'From workers about your jobs' : 'From customers about their jobs', '#messages/' + side]] : [];
 const taskPanel = tasks => tasks.length ? `<div class="panel"><h2>Needs your attention</h2><ul class="tasks">${tasks.map(([what, title, href]) =>
  `<li><a href="${esc(href)}"><strong>${esc(what)}</strong><span>${esc(title)}</span></a></li>`).join('')}</ul></div>` : '';
 
@@ -430,6 +455,19 @@ const membershipPayments = list => `<div class="tablewrap"><table><thead><tr><th
 
 /** Each service opens the workers who offer it. */
 const categoryLinks = () => `<div class="chips" role="group" aria-label="Services">${CATEGORIES.filter(c => c !== 'Other').map(c => `<button class="chip" data-action="pickService" data-name="${esc(c)}"${filters.wsearch === c ? ' aria-pressed="true"' : ''}>${esc(c)}</button>`).join('')}</div>`;
+
+// A phone number shared on a booking that was later cancelled is not shown any more.
+const HIDDEN_TEXT = '<em class="muted">Hidden, because this booking ended.</em>';
+const threadHtml = c => c.messages.length ? c.messages.map(m => `<div class="bubble${m.mine ? ' mine' : ''}"><p class="pre">${m.text == null ? HIDDEN_TEXT : esc(m.text)}</p><div class="meta">${m.mine ? 'You' : esc(c.other_name)}, ${clock(m.at)}</div></div>`).join('')
+ : '<p class="muted">No messages yet.</p>';
+let refreshChat = null;
+/** What happened to text TaskMate checks. It is refused with the reason, and what was typed stays in the form. */
+function accepted(r) {
+ if (r.status === 'paused' || r.paused_until) throw new Error(`${r.warning ? r.warning + ' ' : ''}Sending messages is paused on your account until ${clock(r.until ?? r.paused_until)}.`);
+ if (r.status === 'blocked') throw new Error(r.warning + (r.attempts_left < 3 ? ` If this happens ${count(r.attempts_left, 'more time')}, sending messages is paused for a day.` : ''));
+ return r;
+}
+const checkPublic = async (source, fields, job = null) => accepted(await rpc('check_public_text', {p_source:source, p_fields:fields.filter(Boolean), p_job:job}));
 
 const pages = {
  async browse(view) {
@@ -488,7 +526,7 @@ const pages = {
   await loadPlus();
   view.innerHTML = `<div class="panel"><h2>Post a job</h2>
    <p>Posting is free. You pay only when you accept a quote.</p>
-   <p class="muted">Anyone can see the title, suburb, budget and date. Only signed-in members can see the description and photos. Workers do not see who you are, so leave out your name, street address, phone number and email address.</p>
+   <p class="muted">Anyone can see the title, suburb, budget and date. Only signed-in members can see the description and photos. Workers see only your first name and the first letter of your surname, and only if they message you or you book them. Leave out your street address, phone number and email address.</p>
    <form data-form="post">${jobForm()}${formEnd('Publish job')}</form></div>`;
  },
 
@@ -503,9 +541,10 @@ const pages = {
  async customer(view) {
   if (!user) return view.innerHTML = needLogin('Log in to open your Customer Dashboard.');
   if (!isCustomer()) return view.innerHTML = activatePanel('customer');
-  const [jobs, all] = await Promise.all([myJobs(), rpc('my_bookings'), loadPlus()]);
+  const [jobs, all] = await Promise.all([myJobs(), rpc('my_bookings'), loadPlus(), noticed]);
   const bookings = all.filter(b => b.role === 'customer'), open = jobs.filter(j => j.status === 'open'), link = '#bookings/customer';
   const tasks = [
+   ...messageTask('customer'),
    ...open.filter(quotesWaiting).map(j => [`Compare ${count(quotesWaiting(j), 'quote')}`, j.title, '#job/' + j.id]),
    ...bookings.filter(b => b.stage === 'awaiting_confirmation').map(b => ['Check the work, then release the payment', b.title, link]),
    ...bookings.filter(b => ['awaiting_payment','completed'].includes(b.stage) && b.payment?.status === 'pending').map(b => [`Pay ${money(b.total_cents)}`, b.title, link]),
@@ -538,7 +577,7 @@ const pages = {
    side = `<div class="panel"><h2>Quotes</h2>${job.status === 'open' && !pricing.payments_open ? CLOSED : ''}<div class="jobs">${quotes.length ? quotes.map(q => `<article class="job">
      <div class="jobtop">${person(q.worker)}<div class="price">${money(q.amount_cents + q.booking_fee_cents)}<div class="meta">total</div></div></div>
      <p class="meta">${money(q.amount_cents)} job price + ${q.booking_fee_cents < q.standard_fee_cents ? `no booking fee. Customer Plus saves you ${money(q.standard_fee_cents)}` : `${money(q.booking_fee_cents)} TaskMate booking fee`}</p>
-     <p>${esc(q.message)}</p>${quoteFacts(q.worker)}<div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile, job history and reviews</a>
+     <p>${esc(q.message)}</p>${quoteFacts(q.worker)}<div class="jobactions"><a href="#worker/${esc(q.worker.id)}">Full profile, job history and reviews</a> <a href="${chatLink(id, q.worker.id)}">Message ${esc(q.worker.name)}</a>
      ${job.status === 'open' && q.status === 'pending' ? !pricing.payments_open ? '' : !q.can_book ? '<span class="meta">You can book this worker once they finish setting up how they get paid.</span>'
       : `<button class="btn" data-action="askAcceptQuote" data-id="${esc(q.id)}" data-price="${q.amount_cents}" data-fee="${q.booking_fee_cents}" data-waived="${q.standard_fee_cents - q.booking_fee_cents}" data-name="${esc(q.worker.name)}">Accept quote</button>`
       : `<span class="tag ${q.status === 'accepted' ? 'green' : 'grey'}">${q.status === 'accepted' ? 'Accepted' : q.status === 'declined' ? 'Not chosen' : 'Pending'}</span>`}</div></article>`).join('')
@@ -561,7 +600,8 @@ const pages = {
    ${mine && job.status === 'open' ? `<button class="btn small secondary" data-action="editJob" data-id="${esc(id)}">Edit job</button>
     <button class="btn small secondary" data-action="addPhotos" data-id="${esc(id)}">Add photos</button>
     <button class="btn small danger" data-action="askCancelJob" data-id="${esc(id)}">Cancel job</button>` : ''}
-   ${mine && !['open','cancelled'].includes(job.status) ? '<a class="btn" href="#bookings/customer">View booking</a>' : ''}</div>${side}`;
+   ${mine && !['open','cancelled'].includes(job.status) ? '<a class="btn" href="#bookings/customer">View booking</a>' : ''}
+   ${!mine && isWorker() && (job.status === 'open' || own?.status === 'accepted') ? `<a class="btn small secondary" href="${chatLink(id)}">${own ? 'Message the customer' : 'Ask the customer a question'}</a>` : ''}</div>${side}`;
   if ($('amount')) { quoteRate = (await rpc('worker_dashboard')).commission_bps; showQuoteNet(); }
  },
 
@@ -585,6 +625,54 @@ const pages = {
   view.innerHTML = `${elsewhere ? `<p class="muted">You also have ${count(elsewhere, 'current booking')} in your <a href="#bookings/${other}">${DASHBOARDS[other].name}</a>.</p>` : ''}
    <div class="panel"><h2>${side === 'worker' ? 'Jobs you are booked for' : 'Workers you have booked'}</h2><div class="jobs">${now.length ? now.map(bookingCard).join('') : empty('No current bookings.')}</div></div>
    ${old.length ? `<div class="panel"><h2>History</h2><div class="jobs">${old.map(bookingCard).join('')}</div></div>` : ''}`;
+ },
+
+ async messages(view) {
+  if (!user) return view.innerHTML = needLogin('Log in to see your messages.');
+  const side = mode, other = side === 'worker' ? 'customer' : 'worker', all = await rpc('my_conversations');
+  const mine = all.filter(c => c.role === side), elsewhere = all.filter(c => c.role === other).reduce((n, c) => n + c.unread, 0);
+  view.innerHTML = `${elsewhere ? `<p class="muted">You also have ${count(elsewhere, 'new message')} in your <a href="#messages/${other}">${DASHBOARDS[other].name}</a>.</p>` : ''}
+   <div class="panel"><h2>Messages</h2>${mine.length ? `<ul class="chats">${mine.map(c => `<li><a href="${chatLink(c.job_id, side === 'customer' ? c.worker_id : null)}"${c.unread ? ' class="new"' : ''}>
+     <span class="chathead"><strong>${esc(c.other_name)}${unreadTag(c.unread)}</strong><span class="meta">${clock(c.at)}</span></span>
+     <span class="meta">${esc(c.title)}</span><span class="last">${c.last == null ? HIDDEN_TEXT : (c.last_mine ? 'You: ' : '') + esc(c.last)}</span></a></li>`).join('')}</ul>`
+    : empty(side === 'customer' ? 'No messages yet. Workers who quote or ask about your jobs show up here.' : 'No messages yet. Open a job to ask the customer a question.', side === 'customer' ? '<a class="btn" href="#jobs">My jobs</a>' : '<a class="btn" href="#browse">Browse jobs</a>')}</div>`;
+ },
+
+ /** One job, one customer and one worker. */
+ async chat(view, job, worker) {
+  if (!user) return view.innerHTML = needLogin('Log in to read this conversation.');
+  const load = () => rpc('conversation', {p_job:job, p_worker:worker ?? null});
+  const c = isId(job) && (!worker || isId(worker)) ? await load() : null;
+  if (!c) return view.innerHTML = `<div class="panel">${empty('This conversation is not available.')}</div>`;
+  if (view.isConnected && mode !== c.role) { setMode(c.role); drawFrame('chat'); }
+  const rules = c.unlocked ? 'You can share contact details now that this job is booked. Keep payments on TaskMate, so that refunds and help with problems still apply.'
+   : 'Keep phone numbers, email addresses, links and payment details out of messages until the job is booked. Messages are checked for these automatically.';
+  view.innerHTML = `<div class="panel"><p><a href="#messages/${c.role}">← All messages</a></p>
+   <h2>${c.role === 'customer' ? `<a href="#worker/${esc(c.worker_id)}">${esc(c.other_name)}</a>` : esc(c.other_name)}</h2><p class="meta">About <a href="#job/${esc(c.job_id)}">${esc(c.title)}</a></p>
+   ${c.contact && (c.contact.phone || c.contact.business_name) ? `<div class="notice">${c.contact.business_name ? `<strong>${esc(c.contact.business_name)}</strong> ` : ''}${c.contact.phone ? `Phone: <a href="tel:${esc(c.contact.phone.replace(/[^+\d]/g, ''))}">${esc(c.contact.phone)}</a>` : ''}</div>` : ''}
+   <div id="thread" class="thread" tabindex="0" role="log" aria-label="Messages with ${esc(c.other_name)}">${threadHtml(c)}</div>
+   ${c.closed ? `<div class="warn">${esc(c.closed)}</div>` : c.paused_until ? `<div class="warn">${pausedText(c.paused_until)}</div>` : `<form data-form="message"><input type="hidden" name="job" value="${esc(c.job_id)}"><input type="hidden" name="worker" value="${c.role === 'customer' ? esc(c.worker_id) : ''}">
+    <label for="text">Your message</label><textarea id="text" name="text" rows="3" required maxlength="2000" aria-describedby="textnote"></textarea><p class="meta note" id="textnote">${rules}</p>${formEnd('Send message')}</form>`}</div>`;
+  const thread = $('thread'), bottom = () => { thread.scrollTop = thread.scrollHeight; };
+  bottom();
+  loadNotices(); // Opening it marks it as read.
+  // New messages appear while it is open. This stops as soon as another page is opened.
+  let shown = c.messages.at(-1)?.id, state = c.closed + '|' + c.paused_until + '|' + c.unlocked, running = null;
+  const look = async () => {
+   try {
+    const now = await load();
+    if (!thread.isConnected || now.messages.at(-1)?.id === shown && state === now.closed + '|' + now.paused_until + '|' + now.unlocked) return;
+    // Booked, cancelled or paused meanwhile, which changes what can be sent. What is being typed is kept.
+    if (state !== now.closed + '|' + now.paused_until + '|' + now.unlocked) { const typed = $('text')?.value; await draw(); if (typed && $('text')) $('text').value = typed; return; }
+    shown = now.messages.at(-1)?.id; thread.innerHTML = threadHtml(now); bottom();
+   } catch (error) { console.error('Conversation', error); } finally { running = null; }
+  };
+  const timer = setInterval(() => {
+   if (!thread.isConnected) return clearInterval(timer);
+   if (!document.hidden) running ??= look();
+  }, 10000);
+  // After sending, one that was already on its way may have left too early to include the new message.
+  refreshChat = async () => { await running; await (running ??= look()); };
  },
 
  /** Everything this customer has paid, for jobs and for Customer Plus. */
@@ -620,7 +708,7 @@ const pages = {
  async dashboard(view) {
   if (!user) return view.innerHTML = needLogin('Log in to open your Worker Dashboard.', 'worker');
   if (!isWorker()) return view.innerHTML = activatePanel('worker');
-  const [d, bookings] = await Promise.all([rpc('worker_dashboard'), rpc('my_bookings')]);
+  const [d, bookings] = await Promise.all([rpc('worker_dashboard'), rpc('my_bookings'), noticed]);
   const t = d.tier, tier = d.tiers.find(x => x.rank === t.tier_rank), next = d.tiers.find(x => x.commission_bps < d.commission_bps);
   // The paid membership keeps the Gold rate when the free tier alone would cost more. It never changes the free tier.
   const kept = d.professional && tier.commission_bps > d.commission_bps;
@@ -632,7 +720,7 @@ const pages = {
   const EVENT = {started:'Started at', upgraded:'Moved up to', downgraded:'Moved to', grace_started:'Grace period started. Current results match', grace_cleared:'Grace period ended. Kept'};
   view.innerHTML = `
    ${listed ? '' : `<div class="panel"><h2>Create your worker profile</h2><p>Add your services and a short description. Customers can then find you in Find workers.</p><a class="btn" href="#profile">Create worker profile</a><a class="btn secondary" href="#browse">Browse jobs</a></div>`}
-   ${taskPanel([...waiting.map(b => ['Accept or decline this job', b.title, '#bookings/worker']),
+   ${taskPanel([...messageTask('worker'), ...waiting.map(b => ['Accept or decline this job', b.title, '#bookings/worker']),
     ...bookings.filter(b => b.role === 'worker' && b.can_review).map(b => ['Review the customer', b.title, '#bookings/worker'])])}
    ${t.grace_ends_at ? `<div class="warn"><strong>Your ${esc(tier.name)} tier is protected until ${day(t.grace_ends_at)}.</strong> Your recent results are below the ${esc(tier.name)} requirements. Meet them again by then to keep your tier.</div>` : ''}
    ${t.grace_ends_at ? `<p>${kept ? `Your membership keeps your commission at ${percent(d.commission_bps)} either way.`
@@ -719,6 +807,9 @@ const pages = {
    ${worker ? `<div class="panel"><h2>Qualifications, licences and insurance</h2><p class="muted">Add only what applies to your work. Customers see the name, issuer and expiry date. Your licence or policy number and any document stay private to you and TaskMate administrators.</p><div id="credentials"><p class="muted">Loading…</p></div></div>` : ''}
    <div class="panel"><h2>Account access</h2><p class="muted">One login covers both. Your name, phone number and location are shared.</p>
     ${Object.entries(DASHBOARDS).map(([side, d]) => `<div class="access"><strong>${d.name}</strong>${d.on() ? '<span class="tag green">Active</span>' : activateButton(side, 'small')}</div>`).join('')}</div>
+   <div class="panel" id="login"><h2>Email and password</h2><p class="muted">You log in with <strong>${esc(user.email)}</strong>.</p>
+    <button class="btn secondary" data-action="askPassword">Change password</button><button class="btn secondary" data-action="askEmail">Change email</button>
+    <p class="muted">Want to close your account? <a href="/contact">Ask TaskMate support</a>. We finish any bookings and payments with you first.</p></div>
    ${worker ? `<div class="panel"><h2>Photos</h2><h3>Profile photo</h3><div class="person">${avatar({...p, name:p.display_name})}<div><label for="avatarfile">Choose a photo</label><input id="avatarfile" type="file" accept="image/*" data-upload="avatar"></div></div>
     <h3>Portfolio</h3><p class="muted">Show your past work. ${pro ? 'You can show up to 12 photos.' : 'Customers see your first 4 photos. Professional members can show 12.'}</p>
     <div class="photos">${p.portfolio_paths.map(path => `<figure><img src="${esc(mediaUrl(path))}" alt="Portfolio photo"><button data-action="removePhoto" data-path="${esc(path)}" aria-label="Remove photo">✕</button></figure>`).join('')}</div>
@@ -852,6 +943,7 @@ const go = async path => { location.href = (await api(...path)).url; };
 
 const actions = {
  closeModal,
+ readWarning: async d => { await rpc('read_warning', {p_id:Number(d.id)}); await loadNotices(); },
  auth: d => showAuth(d.screen, d.start),
  // Turns on the second side of the signed-in account. It updates that one profile and never makes a new account.
  async activate(d) {
@@ -928,6 +1020,10 @@ const actions = {
  askReportReview: d => openModal(`<h2>Report this review</h2><p>A TaskMate administrator will look at it. A review is not removed only because someone disagrees with it.</p><form data-form="reportReview"><input type="hidden" name="id" value="${esc(d.id)}">
   <label for="rwhy">What is wrong? *</label><select id="rwhy" name="reason" required><option value="">Choose</option><option value="abusive">It is abusive or threatening</option><option value="fraudulent">It is fake or dishonest</option><option value="inappropriate">It is inappropriate or not about the job</option><option value="private_details">It shares private details</option></select>
   <label for="rdetails">Details</label><textarea id="rdetails" name="details" rows="4" maxlength="1000"></textarea>${formEnd('Send report')}</form>`),
+ askPassword: () => demo ? say(NO_LOGIN, 'warn') : openModal(`<h2>Change your password</h2><form data-form="password"><label for="current">Current password</label><input id="current" name="current" type="password" required autocomplete="current-password">
+  <label for="newpass">New password</label><input id="newpass" name="password" type="password" required minlength="8" autocomplete="new-password"><p class="meta note">At least 8 characters. Do not reuse one from another website.</p>${formEnd('Save password')}</form>`),
+ askEmail: () => demo ? say(NO_LOGIN, 'warn') : openModal(`<h2>Change your email</h2><form data-form="email"><label for="newemail">New email</label><input id="newemail" name="email" type="email" required maxlength="254" autocomplete="email">
+  <label for="current">Your password</label><input id="current" name="current" type="password" required autocomplete="current-password">${formEnd('Send the link')}</form>`),
  editCredential: d => credentialForm(d.id ? findCredential(d.id) : {}),
  async openDocument(d) {
   const {signedUrl} = await ok(db.storage.from('worker-documents').createSignedUrl(findCredential(d.id).document_path, 300));
@@ -961,7 +1057,26 @@ const jobFields = f => ({
 });
 const picked = form => [...(form.querySelector('[name=photos]')?.files ?? [])];
 
+/** Refuses a password that is already in a public list of stolen ones. Only the first 5 of 40 characters of its fingerprint are sent, so nobody can tell which password it is. */
+async function safePassword(password) {
+ const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(password)))].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+ const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 3000);
+ const list = await fetch('https://api.pwnedpasswords.com/range/' + hash.slice(0, 5), {headers:{'Add-Padding':'true'}, signal:stop.signal}).then(r => r.ok ? r.text() : '').catch(() => '');
+ clearTimeout(timer);
+ // If the list cannot be reached, nobody is kept out because of it.
+ if (new RegExp(`^${hash.slice(5)}:[1-9]`, 'm').test(list)) throw new Error('This password has appeared in a data leak on another website, so it is not safe to use. Please choose a different one.');
+}
+/** Someone who finds an unlocked phone must not be able to take the account. */
+async function sureItsYou(password) {
+ const {error} = await db.auth.signInWithPassword({email:user.email, password});
+ if (error) throw error.code === 'invalid_credentials' ? new Error('Your current password is not correct.') : authError(error);
+}
+
 const forms = {
+ async message(f, form) {
+  accepted(await rpc('send_message', {p_job:f.job, p_text:f.text, p_worker:f.worker || null}));
+  form.reset(); await refreshChat?.(); $('text')?.focus();
+ },
  async login(f) {
   const {error} = await db.auth.signInWithPassword({email:f.email.trim(), password:f.password});
   if (error) throw authError(error);
@@ -971,6 +1086,7 @@ const forms = {
  },
  async register(f, form) {
   if (!f.name.trim()) throw new Error('Please enter your name.');
+  await safePassword(f.password);
   const {data, error} = await db.auth.signUp({email:f.email.trim(), password:f.password, options:{
    emailRedirectTo:location.origin + '/', data:{full_name:f.name.trim(), role:'both', start:f.start, terms_version:TERMS_VERSION}
   }});
@@ -992,25 +1108,38 @@ const forms = {
   form.outerHTML = '<div class="notice" role="status">If that email has a TaskMate account, a reset link is on its way.</div>';
  },
  async newPassword(f) {
+  await safePassword(f.password);
   const {error} = await db.auth.updateUser({password:f.password});
   if (error) throw authError(error);
   closeModal(); say('Your password has been changed.');
  },
+ async password(f) {
+  await sureItsYou(f.current); await forms.newPassword(f);
+ },
+ async email(f) {
+  const email = f.email.trim();
+  if (email.toLowerCase() === user.email.toLowerCase()) throw new Error('That is already your email.');
+  await sureItsYou(f.current);
+  const {error} = await db.auth.updateUser({email}, {emailRedirectTo:location.origin + '/'});
+  if (error) throw authError(error);
+  closeModal(); say(`We sent a link to ${email}. Your email changes once you open it. You may also get a link at ${user.email}, and then you need to open both.`);
+ },
  async post(f, form) {
   const files = picked(form);
   if (files.length > MAX_PHOTOS) throw new Error(`Choose up to ${MAX_PHOTOS} photos.`);
+  await checkPublic('job', [f.title, f.description, f.suburb]);
   const job = await ok(db.from('jobs').insert(jobFields(f)).select('id').single());
   let note = 'Your job is live. Workers can send quotes now.';
   try { await upload('job-photos', job.id, files); } catch (error) { note = `Your job is live, but a photo was not added: ${error.message}`; }
   await visit('job/' + job.id, note);
  },
- async editJob(f) { await ok(db.from('jobs').update({...jobFields(f), updated_at:new Date().toISOString()}).eq('id', f.id).select('id').single()); closeModal(); await draw(); say('Your job was updated.'); },
+ async editJob(f) { await checkPublic('job', [f.title, f.description, f.suburb], f.id); await ok(db.from('jobs').update({...jobFields(f), updated_at:new Date().toISOString()}).eq('id', f.id).select('id').single()); closeModal(); await draw(); say('Your job was updated.'); },
  async addPhotos(f, form) {
   const files = picked(form), have = (await ok(db.storage.from('job-photos').list(f.id))).length;
   if (files.length + have > MAX_PHOTOS) throw new Error(`A job can have ${MAX_PHOTOS} photos. You can add ${Math.max(0, MAX_PHOTOS - have)} more.`);
   await upload('job-photos', f.id, files); closeModal(); await draw();
  },
- async quote(f) { await rpc('submit_quote', {p_job:f.job, p_amount_cents:Math.round(Number(f.amount) * 100), p_message:f.message}); await draw(); say('Your quote was sent.'); },
+ async quote(f) { accepted(await rpc('send_quote', {p_job:f.job, p_amount_cents:Math.round(Number(f.amount) * 100), p_message:f.message})); await draw(); say('Your quote was sent.'); },
  async acceptJob(f) { await rpc('respond_to_booking', {p_booking:f.id, p_accept:true, p_date:f.date}); closeModal(); await draw(); say('Job accepted.'); },
  async cancelBooking(f) { await rpc('cancel_booking', {p_booking:f.id, p_reason_code:f.reason, p_note:f.note}); await settle(f.id); closeModal(); await draw(); say('The booking was cancelled.'); },
  async dispute(f) { await rpc('open_dispute', {p_booking:f.id, p_reason:f.reason}); closeModal(); await draw(); say('Your report was sent to TaskMate.'); },
@@ -1035,6 +1164,8 @@ const forms = {
    const skills = list([...ticked(form, 'services'), f.skills].join(',')), areas = list([...ticked(form, 'regions'), f.service_areas].join(','));
    Object.assign(changes, {headline:text(f.headline), bio:text(f.bio), experience:text(f.experience), skills, service_areas:areas, abn:abn || null});
   }
+  const shown = [changes.headline, changes.bio, changes.experience, changes.suburb, changes.skills?.join(', '), changes.service_areas?.join(', ')];
+  if (shown.some(Boolean)) await checkPublic('profile', shown);
   await saveProfile(changes); await draw(); say('Your profile was saved.');
  }
 };
@@ -1069,18 +1200,21 @@ document.addEventListener('change', async event => {
 });
 
 // ---------------------------------------------------------------- start
+/** The latest count of unread messages, for the pages that list what needs attention. */
+let noticed = null;
 async function draw() {
- const [page, id] = location.hash.slice(1).split('/');
+ const [page, id, more] = location.hash.slice(1).split('/');
  const name = Object.hasOwn(pages, page) ? page : user ? home() : 'browse', scroll = scrollY;
- const side = name === 'bookings' ? id : PAGE_DASHBOARD[name];
+ const side = ['bookings', 'messages'].includes(name) ? id : PAGE_DASHBOARD[name];
  if (user && Object.hasOwn(DASHBOARDS, side ?? '')) setMode(side);
  drawFrame(name);
+ noticed = loadNotices();
  // Each draw gets its own element, so a slow page can never overwrite a newer one.
  const view = document.createElement('div');
  view.id = 'view'; view.className = 'single'; view.innerHTML = '<p class="muted">Loading…</p>';
  $('view').replaceWith(view);
  // Every price needs these numbers, so nothing is drawn without them.
- try { if (profile?.suspended_at) await suspendedPage(view); else { await loadPricing(); await pages[name](view, id); } } catch (error) {
+ try { if (profile?.suspended_at) await suspendedPage(view); else { await loadPricing(); await pages[name](view, id, more); } } catch (error) {
   view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`;
  }
  scrollTo(0, scroll);
@@ -1124,6 +1258,7 @@ async function afterCheckout() {
  say('Stripe has not confirmed your payment yet. This page updates once it does, so please check back soon.', 'warn');
 }
 
+const NO_LOGIN = 'Sample people have no email or password to change.';
 let recovering = false;
 db?.auth.onAuthStateChange(event => {
  if (event === 'PASSWORD_RECOVERY') {
@@ -1134,8 +1269,11 @@ db?.auth.onAuthStateChange(event => {
 });
 await loadAccount();
 // Clear sign-in details that an email link leaves in the address.
-if (/access_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname);
+const linkNews = /^#message=/.test(location.hash) ? new URLSearchParams(location.hash.slice(1)).get('message') : '';
+if (linkNews || /access_token|error_description/.test(location.hash)) history.replaceState(null, '', location.pathname);
 await draw();
+// Changing an email can need a link from the old address as well as the new one. This is the first of the two.
+if (linkNews) say('That link worked. To finish changing your email, open the link we sent to your other address too.');
 if (linkError && !recovering) openModal(`<h2>That link did not work</h2><div class="error">${esc(linkError)}</div><p>Links can be used once and expire. If you have already confirmed your email, just log in.</p>
  <button class="btn" data-action="auth" data-screen="login">Login</button>
  <button class="btn secondary" data-action="auth" data-screen="resend">New confirmation link</button>

@@ -13,7 +13,7 @@ const byHand = ['supabase/applied/one_account_step_1_before_publishing.sql', 'su
 export const LIVE = ['supabase/baseline/original_tables.sql',
   ...migrations.filter((f) => f < 'supabase/migrations/20261227'), ...byHand, ...migrations.filter((f) => f >= 'supabase/migrations/20261227')]
 /** Written and tested, but waiting for the owner's approval. */
-export const WAITING = ['supabase/needs-approval/6_pay_first.sql']
+export const WAITING = ['supabase/needs-approval/6_pay_first.sql', 'supabase/needs-approval/7_job_posting_limit.sql']
 
 export async function runFiles(url, files, quiet = true) {
   const db = new pg.Client(url)

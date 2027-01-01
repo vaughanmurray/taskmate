@@ -5,7 +5,7 @@
 import { IS_PREVIEW } from './config.js';
 if (!IS_PREVIEW) throw new Error('Sample data is only for previews.');
 
-const KEY = 'taskmate-sample-data-1';
+const KEY = 'taskmate-sample-data-2';
 const DAY = 864e5;
 const at = days => new Date(Date.now() + days * DAY).toISOString();
 const date = days => at(days).slice(0, 10);
@@ -29,7 +29,7 @@ const person = value => find('profiles', value);
 const note = (b, event, details = {}, by = state.me) => b.payment.events.push({at:new Date().toISOString(), event, details, by});
 
 function seed() {
- state = {me:null, next:100, profiles:[], jobs:[], quotes:[], bookings:[], reviews:[], disputes:[], subs:[], transfers:[], credentials:[], log:[]};
+ state = {me:null, next:100, profiles:[], jobs:[], quotes:[], bookings:[], reviews:[], disputes:[], subs:[], transfers:[], credentials:[], log:[], messages:[], flags:[], actions:[], pauses:{}};
  const profile = (value, display_name, role, more = {}) => state.profiles.push({id:value, display_name, role, email:display_name.split(' ')[0].toLowerCase() + '@example.com', phone:null, suburb:null, state:'QLD', headline:null, bio:null,
   experience:null, skills:[], service_areas:[], abn:null, avatar_path:null, portfolio_paths:[], suspended_at:null, created_at:at(-200), base_tier:1, payouts_ready:false, ...more});
  profile(CASEY, 'Casey Sample', 'both', {suburb:'Ipswich'});
@@ -76,7 +76,53 @@ function seed() {
  const fence = job('Repair a garden fence', 'Handyman', 'Ipswich', 25000, 7, 'Four palings are broken and one post leans. The fence is about 12 metres long.', 2);
  quote(fence, ROBIN, 24000, 'I can replace the palings and reset the post in half a day.');
  quote(fence, JORDAN, 26000, 'Includes new palings, a treated post and taking the old timber away.');
+ const said = (from, to, text, days) => state.messages.push({id:id(), job_id:fence.id, from, to, text, unlocked:false, read:days < -1, at:at(days)});
+ said(JORDAN, CASEY, 'Is the post set in concrete?', -1.4);
+ said(CASEY, JORDAN, 'Yes, it is. I can add a photo.', -1.3);
+ said(JORDAN, CASEY, 'Thanks. Then I will bring a breaker to lift the old footing.', -.2);
+ state.me = ROBIN; blocked(CASEY, fence.id, 'message', 'Call me on 0400 000 000 and we can sort it out.', ['phone']);
  state.me = null; state.log = [];
+}
+
+// ---------------------------------------------------------------- messages
+/** A few plain patterns. The real check in the database finds many more ways of hiding these. */
+const LOOKS_LIKE = {phone:/(?:\+?61|0)[\s.-]?[2-478](?:[\s.-]?\d){8}/, email:/\S+@\S+\.\S+/, link:/https?:|www\.|\b[a-z0-9-]+\.com\b/i, bank:/\bbsb\b|pay\s?id|bank transfer|paypal/i};
+const WHAT = {phone:'a phone number', email:'an email address', link:'a website link', bank:'bank or payment details'};
+const wrong = (text, unlocked) => Object.keys(LOOKS_LIKE).filter(k => LOOKS_LIKE[k].test(text) && (!unlocked || k === 'bank') && !state.flags.some(f => f.sender_id === state.me && f.status === 'approved' && f.body === text));
+const pausedUntil = user => state.pauses[user] > new Date().toISOString() ? state.pauses[user] : null;
+const decide = (user_id, action, text, admin, more = {}) => state.actions.push({id:state.next++, user_id, action, note:text, until:null, created_at:new Date().toISOString(), seen_at:null, admin_id:admin, flag_id:null, ...more});
+function blocked(to, job_id, source, body, reasons, unlocked) {
+ const flag = {id:id(), sender_id:state.me, recipient_id:to, job_id, source, body, reasons, blocked:true, status:'open', created_at:new Date().toISOString(), reviewed_at:null, reviewed_by:null};
+ state.flags.push(flag);
+ const last = state.actions.findLast(a => a.user_id === state.me && ['lift','auto_restrict'].includes(a.action))?.created_at ?? '';
+ const n = state.flags.filter(f => f.sender_id === state.me && f.blocked && !['approved','dismissed'].includes(f.status) && f.created_at > last).length;
+ if (n >= 5) { state.pauses[state.me] = at(1); decide(state.me, 'auto_restrict', 'Five blocked attempts in 24 hours', null, {until:at(1), flag_id:flag.id}); }
+ return {status:'blocked', reasons, attempts_left:Math.max(0, 5 - n), paused_until:n >= 5 ? at(1) : null, warning:(unlocked ? 'For everyone\'s protection, TaskMate requires payments and bookings to remain on the platform. Please pay and get paid through TaskMate.'
+  : 'For everyone\'s protection, TaskMate requires communication and bookings to remain on the platform. Contact details can be exchanged once your job has been officially assigned.') + ` This looks like it includes ${reasons.map(r => WHAT[r]).join(', ')}. Please change it and send it again.`};
+}
+const assigned = (job, worker) => state.bookings.some(b => b.job_id === job && b.worker_id === worker && ['confirmed','in_progress','awaiting_confirmation','completed','disputed'].includes(b.stage));
+function chatClosed(j, worker) {
+ if (j.status === 'open' || assigned(j.id, worker) || state.bookings.some(b => b.job_id === j.id && b.worker_id === worker && ['awaiting_payment','pending'].includes(b.stage))) return null;
+ return j.status === 'cancelled' ? 'This job was cancelled, so this conversation is closed.' : 'This job was given to another worker, so this conversation is closed.';
+}
+/** Who is on the other side, or a refusal. Customers can only write to workers who came to them. */
+function pair(job, worker) {
+ const j = find('jobs', job, 'This conversation is not available.'), customer = j.customer_id === me(), who = customer ? worker : state.me;
+ const came = [...state.quotes, ...state.bookings].some(x => x.job_id === j.id && x.worker_id === who) || state.messages.some(m => m.job_id === j.id && m.from === who);
+ if (!who || who === j.customer_id || (!came && (customer || j.status !== 'open'))) stop('This conversation is not available.');
+ return {j, worker:who, other:customer ? who : j.customer_id, role:customer ? 'customer' : 'worker', open:assigned(j.id, who)};
+}
+const between = (job, a, b) => state.messages.filter(m => m.job_id === job && [m.from, m.to].includes(a) && [m.from, m.to].includes(b));
+const shownText = (m, open) => m.from === state.me || open || !m.unlocked ? m.text : null;
+function moderate(user, action, text, days, flag = null) {
+ if (String(text ?? '').trim().length < 3) stop('Write a short note for the record.');
+ if (user === state.me) stop('You cannot moderate your own account.');
+ if (['suspend','restore'].includes(action)) stop('Accounts cannot be suspended in the sample preview.');
+ if (action === 'restrict' && !(days >= 1 && days <= 90)) stop('Choose 1 to 90 days.');
+ if (action === 'restrict') state.pauses[user] = at(days);
+ if (action === 'lift') delete state.pauses[user];
+ decide(user, action, text.trim(), state.me, {flag_id:flag, until:action === 'restrict' ? at(days) : null});
+ record(action + '_member', user, {note:text});
 }
 
 // ---------------------------------------------------------------- rules shared by the steps
@@ -296,6 +342,44 @@ const RPC = {
   if (old) Object.assign(old, {amount_cents:a.p_amount_cents, message:a.p_message, status:'pending'});
   else state.quotes.push({id:id(), job_id:j.id, worker_id:state.me, amount_cents:a.p_amount_cents, message:a.p_message, status:'pending', created_at:new Date().toISOString()});
  },
+ send_quote(a) {
+  const j = find('jobs', a.p_job, 'This job is no longer available.'), reasons = wrong(a.p_message);
+  if (reasons.length) return blocked(j.customer_id, j.id, 'quote', a.p_message.trim(), reasons);
+  RPC.submit_quote(a); return {status:'sent'};
+ },
+ check_public_text(a) {
+  for (const text of a.p_fields) { const reasons = wrong(text); if (reasons.length) return blocked(null, a.p_job ?? null, a.p_source, text, reasons); }
+  return {status:'ok'};
+ },
+ send_message(a) {
+  const text = String(a.p_text ?? '').trim(), {j, worker, other, open} = pair(a.p_job, a.p_worker), closed = chatClosed(j, worker);
+  if (!text || text.length > 2000) stop('Write a message of up to 2,000 characters.');
+  if (closed) stop(closed);
+  if (pausedUntil(state.me)) return {status:'paused', until:pausedUntil(state.me)};
+  const reasons = wrong(text, open);
+  if (reasons.length) return blocked(other, j.id, 'message', text, reasons, open);
+  const m = {id:id(), job_id:j.id, from:state.me, to:other, text, unlocked:open, read:false, at:new Date().toISOString()};
+  state.messages.push(m); return {status:'sent', id:m.id};
+ },
+ conversation(a) {
+  const {j, worker, other, role, open} = pair(a.p_job, a.p_worker), list = between(j.id, state.me, other);
+  for (const m of list) if (m.to === state.me) m.read = true;
+  return {job_id:j.id, title:j.title, worker_id:worker, role, other_name:shortName(person(other)), unlocked:open, closed:chatClosed(j, worker), paused_until:pausedUntil(state.me), contact:open ? {} : null,
+   messages:list.map(m => ({id:m.id, mine:m.from === state.me, at:m.at, text:shownText(m, open)}))};
+ },
+ my_conversations() {
+  const seen = new Map();
+  for (const m of state.messages) if ([m.from, m.to].includes(me())) { const other = m.from === state.me ? m.to : m.from; seen.set(m.job_id + other, {job:find('jobs', m.job_id), other}); }
+  return [...seen.values()].map(({job:j, other}) => {
+   const list = between(j.id, state.me, other), last = list.at(-1), role = j.customer_id === state.me ? 'customer' : 'worker', worker_id = role === 'customer' ? other : state.me, open = assigned(j.id, worker_id);
+   return {job_id:j.id, title:j.title, worker_id, role, other_name:shortName(person(other)), unread:list.filter(m => m.to === state.me && !m.read).length, at:last.at, unlocked:open, last:shownText(last, open)?.slice(0, 140) ?? null, last_mine:last.from === state.me};
+  }).sort((a, b) => b.at.localeCompare(a.at));
+ },
+ my_notices() {
+  const mineNow = state.messages.filter(m => m.to === state.me && !m.read), customer = mineNow.filter(m => find('jobs', m.job_id).customer_id === state.me).length;
+  return {unread_customer:customer, unread_worker:mineNow.length - customer, suspended:false, paused_until:pausedUntil(state.me), warnings:state.actions.filter(a => a.user_id === state.me && a.action === 'warn' && !a.seen_at).map(a => ({id:a.id, note:a.note, at:a.created_at}))};
+ },
+ read_warning(a) { const w = state.actions.find(x => x.id === a.p_id && x.user_id === me()); if (w) w.seen_at = new Date().toISOString(); },
  withdraw_quote(a) { const q = find('quotes', a.p_quote); if (q.worker_id !== me() || q.status !== 'pending') stop('This quote can no longer be withdrawn.'); q.status = 'withdrawn'; },
  cancel_job(a) {
   const j = find('jobs', a.p_job); if (j.customer_id !== me() || j.status !== 'open') stop('This job can no longer be cancelled.');
@@ -374,6 +458,29 @@ const RPC = {
   if (a.p_action !== 'keep') r.status = a.p_action === 'hide' ? 'hidden' : 'visible';
   if (a.p_action !== 'restore') for (const t of r.reports) t.status = 'closed';
   r.decisions.push({date:new Date().toISOString(), action:a.p_action, note:a.p_note});
+ },
+ admin_moderation(a) {
+  adminOnly();
+  const count = (user, test) => state.flags.filter(f => f.sender_id === user && !['approved','dismissed'].includes(f.status) && test(f)).length, warned = user => state.actions.filter(x => x.user_id === user && x.action === 'warn').length;
+  if (a.p_view === 'people') return state.profiles.filter(p => count(p.id, () => true) || warned(p.id)).map(p => ({id:p.id, display_name:p.display_name, email:p.email, suspended:false, warnings:warned(p.id), blocked_30d:count(p.id, f => f.blocked), payment_attempts:count(p.id, f => f.reasons.includes('bank')),
+   cancelled_after_contact:0, last_at:state.flags.findLast(f => f.sender_id === p.id)?.created_at ?? null, paused_until:pausedUntil(p.id), repeat_offender:count(p.id, f => f.blocked) >= 3 || warned(p.id) >= 2})).filter(p => has(a.p_search, p.display_name, p.email));
+  if (a.p_view === 'history') return state.actions.map(x => ({...x, member:person(x.user_id).display_name, admin:x.admin_id ? person(x.admin_id).display_name : null, reasons:state.flags.find(f => f.id === x.flag_id)?.reasons ?? null})).filter(x => has(a.p_search, x.member, x.note)).reverse();
+  return state.flags.filter(f => a.p_view === 'all' || f.status === 'open').map(f => ({...f, sender:person(f.sender_id).display_name, sender_email:person(f.sender_id).email, sender_role:f.job_id ? find('jobs', f.job_id).customer_id === f.sender_id ? 'customer' : 'worker' : null,
+   recipient:f.recipient_id ? person(f.recipient_id).display_name : null, job:f.job_id ? find('jobs', f.job_id).title : null, suspended:false, paused_until:pausedUntil(f.sender_id), warnings:warned(f.sender_id), blocked_30d:count(f.sender_id, x => x.blocked),
+   reviewed_by:f.reviewed_by ? person(f.reviewed_by).display_name : null, actions:state.actions.filter(x => x.flag_id === f.id).map(x => ({action:x.action, note:x.note}))})).filter(f => has(a.p_search, f.sender, f.recipient, f.job, f.body)).reverse();
+ },
+ admin_review_flag(a) {
+  adminOnly(); const f = find('flags', a.p_flag); if (f.status !== 'open') stop('This item has already been reviewed.');
+  if (['approve','dismiss'].includes(a.p_action)) { record(a.p_action + '_flagged_text', f.id, {note:a.p_note}); decide(f.sender_id, a.p_action, a.p_note, state.me, {flag_id:f.id}); }
+  else moderate(f.sender_id, a.p_action, a.p_note, a.p_days, f.id);
+  if (a.p_action === 'approve' && f.source === 'message') state.messages.push({id:id(), job_id:f.job_id, from:f.sender_id, to:f.recipient_id, text:f.body, unlocked:false, read:false, at:new Date().toISOString()});
+  Object.assign(f, {status:{approve:'approved', dismiss:'dismissed'}[a.p_action] ?? 'actioned', reviewed_by:state.me, reviewed_at:new Date().toISOString()});
+ },
+ admin_moderate_member(a) { adminOnly(); moderate(a.p_user, a.p_action, a.p_note, a.p_days); },
+ admin_member(a) {
+  adminOnly(); const p = person(a.p_user);
+  return {id:p.id, name:p.display_name, email:p.email, phone:p.phone, suburb:p.suburb, state:p.state, business_name:null, abn:p.abn, joined:p.created_at, suspended:false, paused_until:pausedUntil(p.id), payouts_ready:p.payouts_ready,
+   history:state.actions.filter(x => x.user_id === p.id).map(x => ({action:x.action, note:x.note, at:x.created_at, until:x.until, admin:x.admin_id ? person(x.admin_id).display_name : null})).reverse()};
  },
  admin_credentials(a) { adminOnly(); return state.credentials.filter(c => a.p_view === 'all' || (c.document_path && c.status === 'added')).map(c => ({...c, worker:person(c.worker_id).display_name})).filter(c => has(a.p_search, c.title, c.worker)); },
  admin_reconciliation(a) {
