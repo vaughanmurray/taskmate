@@ -398,6 +398,22 @@ await main({
     check('Admin says live payments are off, with no button to approve', /Live payments are off/.test(await settings.text()) && !await settings.page.locator('[data-action="askLive"]').count())
   },
 
+  /** The new website on today's live database, before update 6. Five admin pages need that update and have to say so. The rest work. */
+  async adminOnLiveDatabase() {
+    const boss = await admin(), view = await open(boss, '/admin')
+    const waiting = []
+    for (const tab of await view.page.$$eval('#tabs a', (links) => links.map((a) => a.hash.slice(1)))) {
+      view.problems.length = 0
+      await view.page.evaluate((h) => { location.hash = h }, tab)
+      await view.page.waitForFunction(() => { const t = document.querySelector('#view').innerText; return t.trim() && !/Loading…/.test(t) })
+      await view.page.waitForTimeout(400)
+      const text = await view.page.locator('#view').innerText()
+      if (/waiting for a database update/.test(text)) waiting.push(tab)
+      else check(`${tab} works`, !view.problems.length && !/went wrong|Unknown|is not/.test(text), { problems: view.problems, text: text.slice(0, 200) })
+    }
+    eq('only the pages that need update 6 wait for it, and they say so', waiting, ['jobs', 'waiting_payouts', 'transfers', 'reports', 'settings'])
+  },
+
   /** Emails, backups and scheduled jobs in Admin > Settings. */
   async adminSystem() {
     const boss = await admin()
@@ -415,7 +431,7 @@ await main({
       await view.page.click('[data-action=testEmail]')
       check(`a test email is sent (${size})`, await view.waitText(/A test email is on its way/) && inbox.at(-1).to === boss.email)
       await view.page.click('[data-action=backupNow]')
-      check(`a backup is made and shown (${size})`, await view.waitText(/Backed up \d+ rows and 1 account\./) && await view.waitText(/[12] daily backups? kept/), await view.text())
+      check(`a backup is made and shown (${size})`, await view.waitText(/Backed up \d+ rows and 1 account\. 0 of 0 photos/) && await view.waitText(/[12] daily backups? kept/), await view.text())
       await view.shot('admin-system')
     }
   },

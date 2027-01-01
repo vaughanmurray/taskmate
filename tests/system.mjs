@@ -4,8 +4,8 @@ import crypto from 'node:crypto'
 import pg from 'pg'
 import { getStore } from '@netlify/blobs'
 import { close, inbox, MAIL, refuse } from './fake-mail.mjs'
-import { admin, atEnd, booking, call, check, context, env, eq, load, main, one, openJob, payment, q, refused, rpc, scheduled, server, SERVER, sql, TEMPLATE, user } from './lib.mjs'
-import { restore } from './restore-backup.mjs'
+import { admin, API, atEnd, booking, call, check, context, env, eq, load, main, one, openJob, payment, q, refused, rpc, scheduled, server, SERVER, shelf, sql, TEMPLATE, user } from './lib.mjs'
+import { restore, restoreFiles } from './restore-backup.mjs'
 
 atEnd(close)
 const status = getStore({ name: 'taskmate-status', consistency: 'strong' }), files = getStore({ name: 'database-backups', consistency: 'strong' })
@@ -209,6 +209,54 @@ await main({
     eq('the next good night clears it, and then the old ones go', [await health(), await kept()], [[200, true], 7])
     const later = inbox.length; env.SUPABASE_URL = 'http://127.0.0.1:9'; await status.delete('alert/daily-backup'); await scheduled('daily-backup')
     eq('the owner also hears when the database cannot be reached at all', inbox.slice(later).map((x) => x.subject), ['TaskMate needs attention: The daily backup had a problem'])
+  },
+
+  /** Photos and documents: copied once, kept a while after they are deleted, and put back in a new project. */
+  async backupOfFiles() {
+    Object.assign(env, MAIL)
+    const boss = await admin(), put = (name, text, at = '2027-01-01T00:00:00Z') => shelf.set(name, { body: Buffer.from(text), type: 'image/jpeg', at })
+    const copies = async () => (await files.list({ prefix: 'files/' })).blobs.map((x) => x.key.slice(6)).filter((x) => x !== 'index.json').sort()
+    for (let n = 0; n < 1203; n++) put(`job-photos/u${n % 3}/job-${n % 50}/${n}.jpg`, 'photo ' + n)
+    put('worker-documents/w1/Insurance é.pdf', 'private'); put('worker-media/w1/a.jpg', 'first')
+    const first = await call('admin-system', boss, {}, 'backup')
+    eq('every photo and document is copied, in every folder', [first.http, first.files, first.copied, first.waiting, (await copies()).length], [200, 1205, 1205, 0, 1205])
+    eq('exactly as it is', [await files.get('files/worker-documents/w1/Insurance é.pdf'), await files.get('files/job-photos/u2/job-2/1202.jpg')], ['private', 'photo 1202'])
+    put('worker-media/w1/a.jpg', 'changed', '2027-01-02T00:00:00Z')
+    const second = await call('admin-system', boss, {}, 'backup')
+    eq('the next time, only what changed is copied', [second.copied, await files.get('files/worker-media/w1/a.jpg')], [1, 'changed'])
+
+    const { backupFiles } = await import(`${process.env.TEST_SITE ?? '..'}/netlify/lib/backup.mts`), inDays = (n) => Date.now() + n * 86_400_000
+    put('worker-media/w1/b.jpg', 'late'); shelf.delete('worker-documents/w1/Insurance é.pdf')
+    eq('what does not fit in the time waits', await backupFiles(() => false), { files: 1205, copied: 0, waiting: 1 })
+    shelf.get('worker-media/w1/b.jpg').broken = true
+    await scheduled('daily-backup')
+    eq('the owner is told when one cannot be copied', [inbox.at(-1)?.subject, /1 photos or documents are not in the backup/.test(inbox.at(-1)?.body)], ['TaskMate needs attention: The daily backup had a problem', true])
+    shelf.get('worker-media/w1/b.jpg').broken = false
+    await backupFiles(() => true, inDays(30))
+    check('a deleted document is still in the backup after 30 days', (await copies()).includes('worker-documents/w1/Insurance é.pdf'))
+
+    const before = new Map([...shelf].map(([k, x]) => [k, x.body.toString()])), store = { get: (...x) => files.get(...x) }
+    await refused('the live project is refused', () => restoreFiles(store, 'https://ytlycbkgzlckbsxqkkus.supabase.co', 'x'), /live project/)
+    shelf.clear()
+    eq('after a loss, they are all put back', await restoreFiles(store, API, env.SUPABASE_SERVICE_ROLE_KEY), 1205)
+    eq('each in its place, and the deleted one stays deleted', [...shelf].filter(([k, x]) => before.get(k) !== x.body.toString()).length + Math.abs(before.size - shelf.size), 0)
+    await backupFiles(() => true, inDays(36))
+    check('a deleted document leaves the backup after 35 days', !(await copies()).includes('worker-documents/w1/Insurance é.pdf') && (await copies()).length === 1205)
+  },
+
+  /** A preview has the real website's code, so it must be unable to write to anyone, even if somebody gives it a real email password. */
+  async previewsNeverEmail() {
+    Object.assign(env, MAIL)
+    const customer = await user('Cara Customer'), person = await user('Wendy Worker'), boss = await admin()
+    await booking(customer, person, 2000, 'confirmed')
+    for (const where of ['deploy-preview', 'branch-deploy', 'dev']) {
+      context.deploy.context = where
+      for (const job of ['send-notices', 'daily-backup', 'check-payments', 'review-tiers']) await scheduled(job)
+      const asked = await call('admin-system', boss, {}, 'test-email')
+      eq(`nothing is sent from ${where}`, [inbox.length, asked.http], [0, 409])
+    }
+    context.deploy.context = 'production'
+    eq('the published website can', [(await call('admin-system', boss, {}, 'test-email')).http, inbox.length], [200, 1])
   },
 
   /** A backup is made, the database is "lost", and everything comes back in a new one. */

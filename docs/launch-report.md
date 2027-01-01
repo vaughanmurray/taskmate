@@ -17,9 +17,10 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 | Memberships, test mode | **PASS** | $80 a year, $179 a month, $1,790 a year. Renewals on Stripe's test clock |
 | Memberships, live | **NOT TESTED** | |
 | Administrator controls | **PASS** on a test database | Hold and release, refunds, disputes, suspension, moderation, pausing payments, fees, reports |
-| Update 6 and its undo | **PASS** on a copy | Not run on the live database |
+| Update 6 and its undo | **PASS** on the real backup, restored | A fresh backup of 1 January 2027. Nothing deleted, no existing value changed, and the report on the one real payment adds up. Not run on the live database |
+| Old unfinished Stripe messages | **Explained** | 377 messages from 24 to 27 December 2026. All are test-mode, from tests whose accounts were deleted. The one live message was handled, Stripe has no undelivered live message, and there is no live membership. Nothing to repair |
 | Emails about jobs, alerts to the owner | **PASS** in tests | Against a pretend mail server. No real email has been sent yet: that needs an email account |
-| Daily backup and restore | **PASS** in tests | Every row came back the same in a second database. Not restored to a real Supabase project, and photos are not included |
+| Daily backup and restore | **PASS** in tests | Every row came back the same in a second database. Photos and documents are included. Not restored to a real Supabase project |
 | Changing a password or email, and "Forgot password" | **PASS** in tests | The pages are real and Supabase's answers are acted out |
 | Confirmation and password emails to the public | **BLOCKED** | Supabase's built-in sender only reaches the project's own team |
 | Website address, certificate, security headers | **PASS** | Only the free netlify.app address. There is no custom domain |
@@ -29,7 +30,7 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 
 | Level | Problem | State |
 |---|---|---|
-| CRITICAL | The live database is missing update 6. Accepting a quote, paying and the hourly payment check fail | Waits for approval |
+| CRITICAL | The live database is missing update 6. Accepting a quote, paying and the hourly payment check fail. So do five Admin pages on the published website: Jobs, Payout eligibility, Transfers, Reports and Settings | Waits for approval. Until then the pages now say they are waiting for a database update |
 | CRITICAL | After update 6, the website would have opened live card payments by itself within the hour | **Fixed** in the website and in update 6. Only an administrator can open them |
 | CRITICAL | A preview of this work was built without two new packages. The build said it succeeded, but every server function crashed, payments included. It was never published | **Fixed.** Every build now installs what `package-lock.json` lists, and `tests/deployed.mjs` checks a real address |
 | HIGH | The preview of pull request #20 failed to build. The placeholder for two preview secrets was the word "disabled", which is also in normal website code | **Fixed.** The placeholders are now words that appear nowhere |
@@ -42,7 +43,8 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 | MEDIUM | Previews lost their sample data inside the Netlify dashboard, where browsers can refuse storage | **Fixed** |
 | MEDIUM | One account can post any number of jobs | Written and tested as update 7. Waits for approval |
 | MEDIUM | No email about quotes, bookings or messages. They only showed on the website | **Fixed.** Needs an email account to send from |
-| MEDIUM | The free database plan has no automatic backups | **Fixed.** A daily copy is kept at Netlify, without photos, documents or passwords |
+| MEDIUM | The free database plan has no automatic backups | **Fixed.** A daily copy is kept at Netlify, with photos and documents but without passwords |
+| MEDIUM | Only the missing password stopped a preview from sending real email | **Fixed.** The code refuses too |
 | MEDIUM | Nobody was told when a scheduled job, a Stripe message or a page failed | **Fixed.** The owner is emailed, and an outside monitor can watch `/api/health` |
 | MEDIUM | Nobody could change their own password or email without using "Forgot password" | **Fixed** |
 | MEDIUM | Supabase's check for leaked passwords needs a paid plan | **Fixed** in the website instead |
@@ -72,7 +74,7 @@ A Bronze worker on a $20 job gets $16.40: the job price less 18% commission of $
 
 ## Tests
 
-`tests/run.mjs` runs every scenario against Stripe's test mode and a throwaway database. The last full run on 1 January 2027 passed all **1,167 checks in 82 scenarios**. `system:backupFails` was added during that run and passed its 7 checks on its own. The database in these tests has updates 6 and 7 in it. The live one does not.
+`tests/run.mjs` runs every scenario against Stripe's test mode and a throwaway database. The last full run on 1 January 2027 passed all **1,202 checks in 85 scenarios**. The database in these tests has updates 6 and 7 in it. The live one does not.
 
 | Asked for | Scenarios |
 |---|---|
@@ -86,7 +88,7 @@ A Bronze worker on a $20 job gets $16.40: the job price less 18% commission of $
 | Live payments stay closed until a person approves | `database:launch`, `database:liveLock`, `screens:paymentsClosed` |
 | Memberships | `membership:buyMonthly`, `buyYearly`, `buyPlus`, `renewals`, `renewYearly`, `plusRenewals`, `cancelAtPeriodEnd` |
 | Refunds and disputes | `jobs:refunds`, `jobs:refundRefusedByBank`, `jobs:cancellations`, `jobs:chargeback` |
-| Emails, alerts, backup and restore | `system:notices`, `noticesBeforeUpdate`, `alerts`, `backupFails`, `backups`, `screens:adminSystem` |
+| Emails, alerts, backup and restore | `system:notices`, `noticesBeforeUpdate`, `alerts`, `backupFails`, `backups`, `backupOfFiles`, `previewsNeverEmail`, `screens:adminOnLiveDatabase`, `screens:adminSystem` |
 | Access, administrators and limits | `database:privateRecords`, `privateFiles`, `serverDoors`, `functionsAndAdmins`, `jobLimit`, `screens:adminActions`, `adminMoney`, `adminSuspend` |
 
 ## What the owner has to do

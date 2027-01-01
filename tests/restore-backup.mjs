@@ -1,8 +1,11 @@
 // Puts a daily backup into a NEW, empty TaskMate database. It never touches the live one. See "Restoring a backup" in docs/database.md.
 //   node restore-backup.mjs backup.json.gz postgres://…      the database must already be built with build-db.mjs or the files in supabase/
+//   node restore-backup.mjs --files https://NEW.supabase.co  afterwards, the photos and documents. Needs NETLIFY_AUTH_TOKEN, NETLIFY_SITE_ID and the new project's SUPABASE_SERVICE_ROLE_KEY.
 import fs from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import pg from 'pg'
+import { createClient } from '@supabase/supabase-js'
+import { getStore } from '@netlify/blobs'
 
 const LIVE = 'ytlycbkgzlckbsxqkkus'
 const name = (text) => `"${text.replaceAll('"', '""')}"`
@@ -55,7 +58,25 @@ export async function restore(file, url) {
   return { madeAt, rows: Object.values(tables).reduce((n, t) => n + t.length, 0), users: users.length }
 }
 
-if (process.argv[1] === import.meta.filename) {
+/** Puts every photo and document back in its place. Ones that were deleted from the website before the backup stay deleted. */
+export async function restoreFiles(store, url, key) {
+  if (url.includes(LIVE)) throw new Error('This is the live project. A backup is only ever put into a new one. Nothing was changed.')
+  const db = createClient(url, key, { auth: { persistSession: false } }), index = await store.get('files/index.json', { type: 'json' })
+  if (!index) throw new Error('There is no backup of the photos.')
+  const wanted = Object.entries(index).filter(([, x]) => !x.gone)
+  for (const [name, { type }] of wanted) {
+    const file = await store.get('files/' + name, { type: 'arrayBuffer' }), [bucket, ...path] = name.split('/')
+    if (!file) throw new Error(`${name} is missing from the backup.`)
+    const { error } = await db.storage.from(bucket).upload(path.join('/'), file, { contentType: type, upsert: true })
+    if (error) throw new Error(`${name}: ${error.message}`)
+  }
+  return wanted.length
+}
+
+if (process.argv[1] === import.meta.filename && process.argv[2] === '--files') {
+  const store = getStore({ name: 'database-backups', siteID: process.env.NETLIFY_SITE_ID, token: process.env.NETLIFY_AUTH_TOKEN })
+  console.log(`Put back ${await restoreFiles(store, process.argv[3], process.env.SUPABASE_SERVICE_ROLE_KEY)} photos and documents.`)
+} else if (process.argv[1] === import.meta.filename) {
   const done = await restore(fs.readFileSync(process.argv[2]), process.argv[3])
   console.log(`Put back ${done.rows} rows and ${done.users} accounts from ${done.madeAt}. Everyone chooses a new password with “Forgot password”.`)
 }

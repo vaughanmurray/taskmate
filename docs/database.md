@@ -27,17 +27,18 @@ The live database also has `backup_20261229`, a copy of every table made before 
 
 `daily-backup` copies every row of every table and every account at 3:40 am Brisbane time to the private Netlify Blobs store `database-backups`, under `daily/`. That is a different company from Supabase, so losing the database does not lose the copy. Copies older than about 35 days are deleted, but the newest seven always stay. Admin > Settings has **Back up now**. Use it before every database change.
 
-It does not hold passwords, photos or documents. The copy reads one table at a time, so something saved in those few seconds can be in one table and not in another.
+Photos and documents are copied too, under `files/`: each one once, and again when it changes. One that is deleted from the website leaves the backup about 35 days later. If some do not fit in the time Netlify gives, the rest follow the next night and the owner is told. Passwords are not copied. The copy reads one table at a time, so something saved in those few seconds can be in one table and not in another.
 
 ### Restoring a daily backup
 
 1. Build a new, empty database as described above.
 2. `netlify blobs:list database-backups`, then `netlify blobs:get database-backups daily/NAME.json.gz --output backup.json.gz`.
 3. `node tests/restore-backup.mjs backup.json.gz "CONNECTION_STRING"`. It refuses the live database and any database that already has accounts. If one row does not fit, nothing is changed.
-4. Everyone keeps their account but chooses a new password with “Forgot password”.
-5. Compare payments made after the backup with Stripe. The hourly check fetches what it missed in the last week.
+4. Put the photos and documents back: `NETLIFY_AUTH_TOKEN=… NETLIFY_SITE_ID=… SUPABASE_SERVICE_ROLE_KEY=… node tests/restore-backup.mjs --files https://NEW.supabase.co`, with the key of the **new** project. It refuses the live one.
+5. Everyone keeps their account but chooses a new password with “Forgot password”.
+6. Compare payments made after the backup with Stripe. The hourly check fetches what it missed in the last week.
 
-`tests/run.mjs system:backups` makes a backup, restores it to a second database and compares every row. That database has the account columns of a real Supabase project, but the restore has **not** been tried on a real one. Practise once on a free Supabase project before relying on it.
+`tests/run.mjs system:backups` makes a backup, restores it to a second database and compares every row. `system:backupOfFiles` does the same for 1,205 files. That database has the account columns of a real Supabase project, but the restore has **not** been tried on a real one. Practise once on a free Supabase project before relying on it.
 
 ## Backup by hand (free)
 
@@ -53,9 +54,9 @@ supabase db dump --db-url "CONNECTION_STRING" -f data.sql --use-copy --data-only
 - These files hold customers' personal details. Keep them somewhere private and **never add them to this repository, which is public**.
 - They do not include photos or documents. Download those from Supabase > Storage.
 
-### Backups of 29 to 31 December 2026
+### Backups of 29 December 2026 to 1 January 2027
 
-Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2026-12-31T1318.zip`, was taken for `6_pay_first.sql`. `taskmate-database-2026-12-30T0356.zip` was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
+Full backups are kept outside Supabase, in this project's private Netlify Blobs store `database-backups`. The newest, `taskmate-database-2027-01-01T1530.zip`, was taken for `6_pay_first.sql`. `taskmate-database-2026-12-31T1318.zip` is from the day before. `taskmate-database-2026-12-30T0356.zip` was taken just before `permissions_and_photo_limits`. Each one holds the structure, every record, the sign-in accounts and the uploaded photos, with instructions for restoring it. They leave out active logins and one-time email links. Each was downloaded again and restored to an empty Postgres 17, and matched the live database. None has been restored to a new Supabase project.
 
 ```
 netlify blobs:list database-backups

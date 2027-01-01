@@ -41,9 +41,32 @@ const rest = spawn(process.env.POSTGREST ?? 'postgrest', [], {
   stdio: 'ignore',
 })
 export let requests = 0 // Database requests made through the website's own route.
+/** Photos and documents, as "bucket/folder/name". It answers the way Supabase's file storage does, for the server's own key only. */
+export const shelf = new Map()
+async function storage(req, res, send) {
+  const { payload } = await jwtVerify(req.headers.authorization?.slice(7), new TextEncoder().encode(SECRET)).catch(() => ({ payload: {} }))
+  if (payload.role !== 'service_role') return send(400, { statusCode: '403', error: 'Unauthorized', message: 'not allowed' })
+  const body = await new Promise((done) => { const parts = []; req.on('data', (x) => parts.push(x)).on('end', () => done(Buffer.concat(parts))) })
+  const where = decodeURIComponent(req.url.slice('/storage/v1/'.length))
+  if (where === 'bucket') return send(200, await q('select id, name, public from storage.buckets order by id'))
+  if (where.startsWith('object/list/')) {
+    const { prefix, limit, offset } = JSON.parse(body), start = `${where.slice(12)}/${prefix ? prefix + '/' : ''}`, found = new Map()
+    for (const [name, x] of shelf) if (name.startsWith(start)) {
+      const [first, ...rest] = name.slice(start.length).split('/')
+      found.set(first, rest.length ? { name: first, id: null, updated_at: null, created_at: null, metadata: null } : { name: first, id: crypto.randomUUID(), updated_at: x.at, created_at: x.at, metadata: { size: x.body.length, mimetype: x.type } })
+    }
+    return send(200, [...found.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).slice(offset, offset + limit))
+  }
+  const name = where.slice('object/'.length)
+  if (req.method !== 'GET') { shelf.set(name, { body, type: req.headers['content-type'], at: new Date().toISOString() }); return send(200, { Key: name, Id: crypto.randomUUID() }) }
+  const file = shelf.get(name)
+  if (!file || file.broken) return send(400, { statusCode: '404', error: 'not_found', message: 'Object not found' })
+  res.writeHead(200, { 'content-type': file.type }); res.end(file.body)
+}
 const gateway = http.createServer(async (req, res) => {
   requests++
   const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
+  if (req.url.startsWith('/storage/v1/')) return storage(req, res, send)
   if (req.url.startsWith('/auth/v1/user')) {
     try {
       const { payload } = await jwtVerify(req.headers.authorization?.slice(7), new TextEncoder().encode(SECRET))

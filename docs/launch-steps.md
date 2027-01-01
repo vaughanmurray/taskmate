@@ -2,17 +2,34 @@
 
 Do these in order. Each one names what you should see before going on. Nothing here happens by itself.
 
-## 1. Publish this version
+## 1. Approve update 6
 
-**The email account is ready.** `SMTP_USER` and `SMTP_PASS` were saved for production on 1 January 2027. They start working with the next publish. Previews hold a placeholder instead of the password, so they cannot send email.
+**Do this first.** The website that is published today already needs it: without it, Jobs, Payout eligibility, Transfers, Reports and Settings in Admin do not open, and the hourly payment check fails. It was tested with today's website as well as with pull request #20, so the order is safe.
+
+**The backup for it is ready.** `taskmate-database-2027-01-01T1530.zip` was taken from the live database on 1 January 2027 and restored to an empty one. All 133 tables matched. Update 6 was then run on that copy: it deleted nothing and changed no existing value. If somebody registers or posts a job before it is run, take a new one first.
+
+Read `docs/update-6-review.md`. Then say that you approve it, and it is run for you with the safety check. Supabase asks you to confirm because of five old access rules that are removed. No records are. To run it yourself instead, paste the whole of `supabase/needs-approval/6_pay_first.sql` into Supabase > SQL Editor and press Run. It says DONE, or it changes nothing at all.
+
+- SHA-256 of the approved file: `d54bdd98a4fb5db80b77d8a4e7543506c050babe3e80a20880d7266901ca6ed7`
+- The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pay_first_undo.sql`
+
+**You should see:** the five Admin pages open. Live payments are still off.
+
+**Optional:** update 7 (`7_job_posting_limit.sql`) stops one account from posting more than 10 jobs a day. It is separate, and launch does not need it.
+
+## 2. Publish this version
+
+**The email account is ready.** `SMTP_USER` and `SMTP_PASS` were saved for production on 1 January 2027. They start working with the next publish. Previews hold a placeholder instead of the password, and the website's code refuses to send from a preview whatever its settings are.
 
 **Publish by merging pull request #20,** once its "taskmate-8ege" deploy preview is green. Do not publish an older preview of this work: one of them was built without two packages it needs, and every payment function in it crashes. To check any address, run `node tests/deployed.mjs https://…`. After merging, run it on `https://taskmate-8ege.netlify.app`. It must say that every function starts.
 
 Publishing opens nothing: customers still cannot book or pay. It starts the daily backup, alerts and emails.
 
-**You should see:** in Admin > Settings, under "Emails, backups and alerts", the jobs turn to "worked" within an hour or so. "Hourly payment check" shows a problem, and you may get one email a day about it, until step 4.
+**You should see:** in Admin > Settings, under "Emails, backups and alerts", the jobs turn to "worked", the last one the next morning. If update 6 has not been run, "Hourly payment check" shows a problem and you may get one email a day about it.
 
-## 2. Check the emails
+## 3. Check the emails
+
+This is the controlled test of the Gmail login. It cannot be done earlier: only the published website can use the password.
 
 Do not launch before this works: the public cannot register until Supabase can send them a confirmation email.
 
@@ -23,20 +40,9 @@ Do not launch before this works: the public cannot register until Supabase can s
 
 Gmail allows about 500 emails a day. That is plenty to start with. Move to a sending service and your own domain as TaskMate grows.
 
-## 3. Take a backup
+## 4. Take a backup
 
-Admin > Settings > **Back up now**. It should say how many rows and accounts were saved.
-
-## 4. Approve update 6
-
-Read `docs/update-6-review.md`. Then paste the whole of `supabase/needs-approval/6_pay_first.sql` into Supabase > SQL Editor and press Run. It says DONE, or it changes nothing at all.
-
-- SHA-256 of the approved file: `d54bdd98a4fb5db80b77d8a4e7543506c050babe3e80a20880d7266901ca6ed7`
-- The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pay_first_undo.sql`
-
-**You should see:** the next hourly check says "worked", and `/api/health` says `"ok":true`. Live payments are still off.
-
-**Optional:** update 7 (`7_job_posting_limit.sql`) stops one account from posting more than 10 jobs a day. It is separate, and launch does not need it.
+Admin > Settings > **Back up now**. It should say how many rows, accounts, photos and documents were saved. Do this again before any later database change.
 
 ## 5. Legal and business
 

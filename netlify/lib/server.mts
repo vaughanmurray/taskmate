@@ -1,6 +1,7 @@
 import Stripe from 'stripe'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 import type { Context } from '@netlify/functions'
+import { isPreview } from './email.mts'
 import { alertOwner } from './status.mts'
 
 /** An error whose message is safe to show to the person using the site. */
@@ -12,8 +13,6 @@ export class HttpError extends Error {
 
 /** The Supabase project that holds real customers. Only the published website may open it. */
 const LIVE_DATABASE = 'ytlycbkgzlckbsxqkkus'
-/** Previews and branch deploys. Unknown counts as published, so a missing value can never stop real payments. */
-const isPreview = () => (Netlify.context?.deploy?.context ?? 'production') !== 'production'
 
 export function database(): SupabaseClient {
   const url = Netlify.env.get('SUPABASE_URL')

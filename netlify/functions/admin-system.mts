@@ -1,5 +1,5 @@
 import type { Config } from '@netlify/functions'
-import { backup, backups } from '../lib/backup.mts'
+import { backup, backupFiles, backups } from '../lib/backup.mts'
 import { emailReady, mailbox } from '../lib/email.mts'
 import { database, endpoint, HttpError, requireAdmin, run } from '../lib/server.mts'
 import { health } from '../lib/status.mts'
@@ -28,8 +28,9 @@ export default endpoint(async (req, context) => {
       return { to: user.email }
     }
     case 'backup': {
-      const made = await backup()
-      await log('backup_made', { name: made.name, rows: made.rows, accounts: made.users })
+      const until = Date.now() + 20_000
+      const made = { ...(await backup()), ...(await backupFiles(() => Date.now() < until)) }
+      await log('backup_made', { name: made.name, rows: made.rows, accounts: made.users, files: made.files - made.waiting })
       return made
     }
     default: throw new HttpError(404, 'Not found.')

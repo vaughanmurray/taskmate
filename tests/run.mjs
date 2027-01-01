@@ -37,7 +37,7 @@ const lane = async () => {
   while (next < jobs.length) {
     const { file, name } = jobs[next++], started = Date.now()
     const output = await new Promise((done) => {
-      const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', file + '.mjs', name], { cwd: here, env: { ...process.env, TEST_TEMPLATE: 'taskmate_next' } })
+      const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', file + '.mjs', name], { cwd: here, env: { ...process.env, TEST_TEMPLATE: name.endsWith('OnLiveDatabase') ? 'taskmate_live' : 'taskmate_next' } })
       let text = ''
       const stop = setTimeout(() => { text += '\nFAIL stopped after 8 minutes'; child.kill('SIGKILL') }, 480_000)
       child.stdout.on('data', (d) => { text += d }); child.stderr.on('data', (d) => { text += d })

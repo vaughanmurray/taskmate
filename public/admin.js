@@ -1,6 +1,6 @@
 // The database and the server check administrator access on every request.
 // This page only displays what they return.
-import { $, api, closeModal, day, db, demo, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
+import { $, api, BEHIND, closeModal, day, db, demo, esc, formEnd, listen, money, openModal, percent, rpc, say, unavailable } from './lib.js';
 
 const TABS = [['overview','Overview'],['accounts','Accounts'],['workers','Workers'],['jobs','Jobs'],['bookings','Bookings'],['disputes','Disputes'],
  ['reviews','Reviews'],['moderation','Moderation'],['documents','Worker documents'],['payments','Job payments'],['waiting_payouts','Payout eligibility'],['transfers','Transfers'],['payouts','Bank payouts'],
@@ -159,6 +159,7 @@ async function overview(view) {
 
 async function settings(view) {
  const {settings:s, fees} = await rpc('admin_overview');
+ if (!fees) throw new Error(BEHIND);
  view.innerHTML = `<div class="panel"><h2>Live payments</h2><div id="live"><p class="muted">Checking…</p></div></div>
   <div class="panel"><h2>Customer booking fees</h2><p>One fee for each range of job prices. A change applies to quotes accepted from then on. Bookings already made keep their fee. Customer Plus members pay no booking fee.</p>
    ${s.fixed_booking_fees === false ? `<div class="warn">The fixed fees are switched off, so customers are charged ${percent(s.booking_fee_bps)} of the job price, minimum ${money(s.booking_fee_min_cents)}. The fees below apply once they are switched on again.</div>` : ''}
@@ -240,7 +241,7 @@ async function draw() {
   if (page === 'reports') return await reports(view);
   view.innerHTML = `<div class="panel"><h2>${TABS.find(t => t[0] === page)[1]}</h2>${page === 'log' ? '' : `<label for="find">Search</label><input id="find" value="${esc(search)}" placeholder="Name, email or job">`}${VIEWS[page] ? `<label for="which">Show</label><select id="which">${VIEWS[page][1].map(([, name], i) => `<option value="${i}"${i === which ? ' selected' : ''}>${name}</option>`).join('')}</select>` : ''}<div id="list"><p class="muted">Loading…</p></div></div>`;
   await drawList(page);
- } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message)}</div></div>`; }
+ } catch (error) { view.innerHTML = `<div class="panel"><div class="error" role="alert">${esc(error.message === 'Unknown list.' ? BEHIND : error.message)}</div></div>`; }
 }
 async function drawList(page) {
  const own = VIEWS[page];
@@ -326,7 +327,7 @@ listen({
  askEndMembership: d => openModal(`<h2>${d.now ? 'End this membership now?' : 'Stop this membership renewing?'}</h2><p>${d.now ? 'The last payment did not go through, so there is no paid time left. Stripe stops trying the card and the unpaid bill is cancelled.' : 'The member keeps their benefits until the end of the time they paid for, and is not charged again.'}</p><div class="formerror"></div><button class="btn danger" data-action="endMembership" data-id="${esc(d.id)}">${d.now ? 'End membership' : 'Stop renewal'}</button>`),
  endMembership: async d => { const {ended} = await api('admin/payments/cancel-membership', {subscriptionId:d.id}); await done(ended ? 'The membership has ended and the card will not be charged again.' : 'Stripe confirmed that this membership will not renew.'); },
  async testEmail() { say(`A test email is on its way to ${(await api('admin/system/test-email')).to}. Check the spam folder too.`); },
- async backupNow() { const x = await api('admin/system/backup'); await drawSystem(); say(`Backed up ${x.rows} rows and ${x.users} account${x.users === 1 ? '' : 's'}.`); },
+ async backupNow() { const x = await api('admin/system/backup'); await drawSystem(); say(`Backed up ${x.rows} rows and ${x.users} account${x.users === 1 ? '' : 's'}. ${x.files - x.waiting} of ${x.files} photos and documents are in the backup.`); },
  askMode: d => openModal(`<h2>Switch to ${d.live ? 'live' : 'test'} records?</h2><p>Dashboards, tiers and memberships will count only ${d.live ? 'live' : 'test'} payments.</p><div class="formerror"></div><button class="btn" data-action="switchMode">Switch</button>`),
  switchMode: async () => { await api('admin/payments/use-current-mode'); await done('Payment mode updated.'); }
 }, {

@@ -2,8 +2,13 @@ import nodemailer, { type Transporter } from 'nodemailer'
 
 export const SITE = 'https://taskmate-8ege.netlify.app'
 
+/** Previews and branch deploys. Unknown counts as published, so a missing value can never stop real payments. */
+export const isPreview = () => (Netlify.context?.deploy?.context ?? 'production') !== 'production'
+
 /** Any email account or sending service that gives a server name, a login and a password. Gmail is assumed if no server is named. */
 function account() {
+  // Whatever its settings hold, a preview can never write to anyone.
+  if (isPreview()) return null
   // Google shows an app password in four groups, but the spaces are not part of it.
   const user = Netlify.env.get('SMTP_USER')?.trim(), host = Netlify.env.get('SMTP_HOST')?.trim() || 'smtp.gmail.com', typed = Netlify.env.get('SMTP_PASS')?.trim()
   const pass = host === 'smtp.gmail.com' ? typed?.replace(/\s/g, '') : typed

@@ -141,7 +141,7 @@ Each scheduled job writes down when it last worked (`netlify/lib/status.mts`, in
 
 `/api/health` answers 200 when every job has worked recently and 503 when one has not. Point an outside monitor at it, because TaskMate cannot email anyone if Netlify or the email account is down. Until update 6 is run the hourly payment check fails, so it answers 503.
 
-`daily-backup` copies every table and account at 3:40 am Brisbane time. See `docs/database.md`. Admin > Settings shows all of this, and has buttons for a test email and a backup.
+`daily-backup` copies every table, account, photo and document at 3:40 am Brisbane time. See `docs/database.md`. Admin > Settings shows all of this, and has buttons for a test email and a backup.
 
 ## Daily tier review
 

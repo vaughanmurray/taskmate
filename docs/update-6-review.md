@@ -1,6 +1,6 @@
 # Review of update 6, for the owner's approval
 
-**Status on 1 January 2027: not run on the live database. It waits for the owner's explicit approval.**
+**Status on 1 January 2027: not run on the live database. It waits for the owner's explicit approval.** Supabase warned about destructive SQL, so the owner stopped it before anything ran and asked for this review again. It does not say which lines it means. They can only be the five `DROP POLICY` lines, the words "update or delete" in the trigger that *blocks* deleting, and the `UPDATE` lines. All of them are explained below.
 
 **Changed on 1 January 2027.** The earlier copy let the website open live card payments by itself at the next hourly check. The owner has since said that live payments need their explicit final approval. So that part was taken out: this copy opens nothing, and only an administrator can. If you already have the earlier copy, do not run it.
 
@@ -48,54 +48,38 @@ This is a separate decision, made by a person. An administrator opens Admin > Se
 
 ## Are existing records preserved?
 
-Yes. The backup of 31 December 2026 was restored to a separate PostgreSQL 17.12 and this file was run on it. Every existing column of every table was then compared.
+Yes. A fresh backup of the live database was taken on 1 January 2027 at 15:30 UTC (`taskmate-database-2027-01-01T1530.zip`, 133 tables, 2,204 rows and six photos). It was restored to an empty PostgreSQL 17.12 and every table matched the live one. This file was then run on that copy, and the database itself counted what was written:
 
-| Records | Before | After | Existing values changed |
+| Table | Rows added | Rows changed | Rows deleted |
 |---|---|---|---|
-| Members (`profiles`) | 4 | 4 | 0 |
-| Jobs | 3 | 3 | 0 |
-| Quotes | 2 | 2 | 0 |
-| Bookings | 2 | 2 | 0 |
-| Payments | 1 | 1 | 0 |
-| Transfers to workers | 1 | 1 | 0 |
-| Worker tiers and tier history | 4 and 4 | 4 and 4 | 0 |
-| Reviews | 1 | 1 | 0 |
-| All 30 tables | 641 | 641 | 0 |
+| `payment_events` (new) | 1, "history started" for the one existing payment | 0 | 0 |
+| `payments` | 0 | 1. The new column `released_at` is filled with the time it was paid. No existing value changes | 0 |
+| Every other table, among them members, jobs, quotes, bookings, memberships, transfers and all Stripe records | 0 | 0 | 0 |
 
-One row is added, in the new table: a "history started" line for the existing payment.
+## Does it change anything unexpected?
 
-## Tests on the restored copy
+Every function, column, constraint, index, access rule, trigger and table permission was listed before and after. Of 2,727 objects, 2,706 are untouched. Five access rules are removed and 16 functions replaced, all listed above. 53 objects are new.
+
+## Tests on the restored copy, 1 January 2027
 
 | Check | Result |
 |---|---|
-| Backup checksums, restore in order, and `3_check_the_restore.sql` against the expected answers | PASS |
-| The live structure is the same as the restored copy (functions, columns, constraints, indexes, rules, triggers, permissions) | PASS, on 31 December 2026 |
-| The file runs from start to finish | PASS |
-| Every existing value is unchanged | PASS |
-| Live payments are still closed straight after it | PASS |
+| The live structure is the same as the copy it was tested on | PASS. One rule on `profiles` is written with an extra pair of brackets on live, with the same meaning |
+| The file runs from start to finish, and every existing value is unchanged | PASS |
+| An error on purpose on the very last line | PASS: everything was undone |
+| Changing one digit in the file on purpose | PASS: the safety check cancelled everything |
+| One extra record since the backup | PASS: the safety check cancelled everything |
 | Running it twice | PASS: it refuses with ALREADY DONE |
-| Changing one digit in the file on purpose | PASS: the check below cancelled everything |
-| The undo puts back the same structure and records | PASS |
-
-The table above is from the earlier copy, run on the restored backup. The backup is private and was not available on 1 January 2027, so the changed copy was tested on a new database built from the files in this repository, which have the same structure as the live one, with one paid and one cancelled booking made the old way:
-
-| Check on 1 January 2027 | Result |
-|---|---|
-| Runs from start to finish, and every existing value is unchanged | PASS |
-| Live payments are closed straight after it | PASS |
-| The website published on 31 December 2026 opens nothing, with every Stripe check passing | PASS |
-| Running it twice | PASS: it refuses with ALREADY DONE |
-| The undo puts back the same structure and records | PASS |
-| All 109 functions on the live database are identical to the ones it was tested against | PASS |
-
-**Before running it on the live database,** take a new backup, because the one from 31 December is older than the newest records.
+| The undo puts back all 2,727 objects and every record | PASS |
+| Live payments are closed straight after it, also with the website published on 31 December 2026 | PASS |
+| That website's 17 Admin pages open afterwards. Five of them do not today | PASS |
 
 ## The safety check that goes with it
 
-When it is run, one read-only check is added just before `commit`. It works out a fingerprint of all functions, columns, constraints, indexes, rules, triggers and permissions. If that is not what the test produced, it cancels the whole update. It changes nothing itself. The fingerprint from 31 December belongs to the earlier copy, so a new one has to be made for this copy.
+`supabase/needs-approval/6_check_before_commit.sql` is added just before `commit` when the update is run. It changes nothing itself. It compares the whole structure and the number of records with what was tested, and cancels the update on any difference. The SHA-256 of `6_pay_first.sql` is checked as well, so no other text can run.
 
 ## The way back
 
-Run the undo file, and publish the earlier website at the same time. It refuses once somebody has paid the new way, because their payment could not be kept safe without these changes. After that, pause live payments in Admin > Settings instead.
+The whole file is one transaction: it either finishes or changes nothing. To go back afterwards, run the undo file, and publish the earlier website at the same time. It refuses once somebody has paid the new way, because their payment could not be kept safe without these changes. After that, pause live payments in Admin > Settings instead.
 
 A copy of all 30 tables was made in the live database just before, in `backup_20261231`. The website cannot reach it.
