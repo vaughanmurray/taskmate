@@ -11,7 +11,7 @@ The live database is the Supabase project `ytlycbkgzlckbsxqkkus` (Free plan).
 | `supabase/applied/` | Two changes run by hand on 24 December 2026, and how to undo them. |
 | `supabase/needs-approval/` | `6_pay_first.sql`, written and tested but **not run**, and `2_and_3_together.sql`, which has been run. `undo/` has the reverse of each change. |
 
-`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
+`tests/build-db.mjs` puts these together in the order they went live. On 28 December 2026 the result was compared with the live database: tables, columns, constraints, indexes, functions, triggers, access rules and permissions. There were no differences. On 1 January 2027 all 335 columns, 50 access rules, 173 constraints, 78 indexes, 9 triggers and 109 functions matched again. The live list of changes also has `20261229183405_backup_before_updates_2_to_5`, which only made the copy `backup_20261229` and is not in this folder. The changes since then were compared the same way. On 30 December 2026, after `permissions_and_photo_limits`, everything matched again and every record was unchanged.
 
 The live database also has `backup_20261229`, a copy of every table made before updates 4 and 5. `backup_20261231` is the same kind of copy, made on 31 December 2026 before `6_pay_first.sql`. They hold personal details and nobody can reach them from the website. Delete them once launch is settled.
 
@@ -103,6 +103,7 @@ npm install && cd tests && npm install && npx playwright install chromium
 STRIPE_TEST_KEY=sk_test_… TEST_POSTGRES=postgres://postgres@127.0.0.1:54321/ POSTGREST=/path/to/postgrest node run.mjs
 node run.mjs jobs:refunds          # one scenario
 node run.mjs database plus system screens:plusPages   # needs no real Stripe key: any text starting with sk_test_ will do
+node deployed.mjs https://ADDRESS  # a real deployed address: are the pages these files, and does every server function start?
 node preview.mjs                   # sample previews only. Needs no database or Stripe key
 ```
 

@@ -6,6 +6,8 @@ Do these in order. Each one names what you should see before going on. Nothing h
 
 **First add the email password.** `SMTP_USER` is set but `SMTP_PASS` is not, so TaskMate cannot send emails about jobs or alerts yet. In your Google account, under Security, turn on 2-Step Verification and make an app password. Save it in Netlify as `SMTP_PASS`, for production only. A new setting only works from the next publish, so adding it before this step saves publishing twice. Everything else works without it.
 
+**Then publish by merging pull request #20,** once its "taskmate-8ege" deploy preview is green. Do not publish an older preview of this work: one of them was built without two packages it needs, and every payment function in it crashes. To check any address, run `node tests/deployed.mjs https://…`. After merging, run it on `https://taskmate-8ege.netlify.app`. It must say that every function starts.
+
 Publishing opens nothing: customers still cannot book or pay. It starts the daily backup, alerts and emails.
 
 **You should see:** in Admin > Settings, under "Emails, backups and alerts", the jobs turn to "worked" within an hour or so. "Hourly payment check" shows a problem, and you may get one email a day about it, until step 4.

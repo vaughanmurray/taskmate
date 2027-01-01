@@ -31,6 +31,8 @@ PASS means it was run and worked. BLOCKED needs the owner. NOT TESTED means nobo
 |---|---|---|
 | CRITICAL | The live database is missing update 6. Accepting a quote, paying and the hourly payment check fail | Waits for approval |
 | CRITICAL | After update 6, the website would have opened live card payments by itself within the hour | **Fixed** in the website and in update 6. Only an administrator can open them |
+| CRITICAL | A preview of this work was built without two new packages. The build said it succeeded, but every server function crashed, payments included. It was never published | **Fixed.** Every build now installs what `package-lock.json` lists, and `tests/deployed.mjs` checks a real address |
+| HIGH | The preview of pull request #20 failed to build. The placeholder for two preview secrets was the word "disabled", which is also in normal website code | **Fixed.** The placeholders are now words that appear nowhere |
 | HIGH | Customers and workers had no way to write to each other. The database was ready but there were no pages for it, and nobody could see what it had stopped | **Fixed** |
 | HIGH | The public may not get confirmation emails | Owner |
 | HIGH | Legal advice on holding customers' money, the business name, and ATO reporting | Owner |
@@ -70,7 +72,7 @@ A Bronze worker on a $20 job gets $16.40: the job price less 18% commission of $
 
 ## Tests
 
-`tests/run.mjs` runs every scenario against Stripe's test mode and a throwaway database. The last full run on 1 January 2027 had **1,166 checks passed and 1 failed**. The failure was in `screens:plusPages`: the test had no file store for the new panel in Admin > Settings. The test was corrected, and then every `screens`, `system` and `preview` scenario was run again and passed. The database in these tests has updates 6 and 7 in it. The live one does not.
+`tests/run.mjs` runs every scenario against Stripe's test mode and a throwaway database. The last full run on 1 January 2027 passed all **1,167 checks in 82 scenarios**. `system:backupFails` was added during that run and passed its 7 checks on its own. The database in these tests has updates 6 and 7 in it. The live one does not.
 
 | Asked for | Scenarios |
 |---|---|
@@ -84,7 +86,7 @@ A Bronze worker on a $20 job gets $16.40: the job price less 18% commission of $
 | Live payments stay closed until a person approves | `database:launch`, `database:liveLock`, `screens:paymentsClosed` |
 | Memberships | `membership:buyMonthly`, `buyYearly`, `buyPlus`, `renewals`, `renewYearly`, `plusRenewals`, `cancelAtPeriodEnd` |
 | Refunds and disputes | `jobs:refunds`, `jobs:refundRefusedByBank`, `jobs:cancellations`, `jobs:chargeback` |
-| Emails, alerts, backup and restore | `system:notices`, `noticesBeforeUpdate`, `alerts`, `backups`, `screens:adminSystem` |
+| Emails, alerts, backup and restore | `system:notices`, `noticesBeforeUpdate`, `alerts`, `backupFails`, `backups`, `screens:adminSystem` |
 | Access, administrators and limits | `database:privateRecords`, `privateFiles`, `serverDoors`, `functionsAndAdmins`, `jobLimit`, `screens:adminActions`, `adminMoney`, `adminSuspend` |
 
 ## What the owner has to do

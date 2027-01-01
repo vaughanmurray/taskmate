@@ -183,6 +183,34 @@ await main({
     eq('with no email account Admin says so', (await call('admin-system', boss, {}, 'test-email')).http, 409)
   },
 
+  /** A backup that fails is noticed the same night, and never costs an older one. */
+  async backupFails() {
+    Object.assign(env, MAIL)
+    const reload = async (change) => { await q(`${change}; notify pgrst, 'reload schema'`); await new Promise((r) => setTimeout(r, 1500)) }
+    const health = async () => { const a = await (await load('health'))(); return [a.status, (await a.json()).jobs.find((x) => x.job === 'daily-backup').ok] }
+    const kept = async () => (await files.list({ prefix: 'daily/' })).blobs.length
+    await user('Cara Customer')
+    for (let day = 40; day < 50; day++) await files.set(`daily/${new Date(Date.now() - day * 86_400_000).toISOString().slice(0, 16).replace(':', '')}.json.gz`, 'old')
+    for (const job of ['send-notices', 'review-tiers', 'check-payments']) await scheduled(job)
+
+    await reload('alter table payments rename to hidden_payments'); await scheduled('daily-backup')
+    eq('a backup without the payments fails, and the owner is emailed', who(inbox), [['owner@taskmate.test', 'TaskMate needs attention: The daily backup had a problem']])
+    check('the email says what was wrong, and holds no customer details', /payments is missing from the backup/.test(inbox[0].body) && !/Cara|@example/.test(inbox[0].body), inbox[0].body)
+    eq('the check-up page turns red', await health(), [503, false])
+    eq('nothing was saved and no old backup was deleted', await kept(), 10)
+    await reload('alter table hidden_payments rename to payments')
+
+    await status.delete('alert/daily-backup'); const from = inbox.length
+    await reload('revoke select on messages from service_role'); await scheduled('daily-backup')
+    eq('the same if one table cannot be read', [inbox.slice(from).map((x) => x.subject), await kept()], [['TaskMate needs attention: The daily backup had a problem'], 10])
+    await reload('grant select on messages to service_role')
+
+    await scheduled('daily-backup')
+    eq('the next good night clears it, and then the old ones go', [await health(), await kept()], [[200, true], 7])
+    const later = inbox.length; env.SUPABASE_URL = 'http://127.0.0.1:9'; await status.delete('alert/daily-backup'); await scheduled('daily-backup')
+    eq('the owner also hears when the database cannot be reached at all', inbox.slice(later).map((x) => x.subject), ['TaskMate needs attention: The daily backup had a problem'])
+  },
+
   /** A backup is made, the database is "lost", and everything comes back in a new one. */
   async backups() {
     const customer = await user('Cara Customer'), person = await user("Wendy O'Brien “ü”"), boss = await admin()

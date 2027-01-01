@@ -2,6 +2,8 @@
 
 [build]
   publish = "public"
+  # Installs exactly what package-lock.json lists. A build with a package missing still succeeds, but then every server function crashes.
+  command = "npm ci --no-audit --no-fund"
 
 [functions]
   node_bundler = "esbuild"

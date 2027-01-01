@@ -114,7 +114,7 @@ A worker can ask about an open job, and a customer can answer workers who quoted
 
 Set in Netlify, never in code: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVE_APPROVED`, `SMTP_USER`, `SMTP_PASS`.
 
-`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production has to use the live pair and every other context the test pair. Since 1 January 2027 `STRIPE_SECRET_KEY` is the live key in production and a test key everywhere else. The same is true of `STRIPE_WEBHOOK_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`, which previews do not need at all.
+`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must come from the same Stripe mode. Production has to use the live pair and every other context the test pair. Since 1 January 2027 `STRIPE_SECRET_KEY` is the live key in production and a test key everywhere else. The same is true of `STRIPE_WEBHOOK_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`, which previews do not need at all. Previews hold made-up placeholders for those two. Never use an ordinary word as a placeholder: Netlify looks for every secret value in the code and stops the build if it finds one.
 
 ## Previews
 
