@@ -14,7 +14,7 @@ The way back, until someone pays the new way: `supabase/needs-approval/undo/6_pa
 
 ## 2. Publish this version
 
-**The email account is ready.** `SMTP_USER` and `SMTP_PASS` were saved for production on 1 January 2027. They start working with the next publish. Previews hold a placeholder instead of the password, and the website's code refuses to send from a preview whatever its settings are.
+**The email account is TaskMate's support Gmail account,** `taskmatesupportteam@gmail.com`. On 2 January 2027 `SMTP_USER` was set to that address and `SMTP_PASS` to its app password, in Netlify and never in code. They start working with the next publish. Both are saved for previews too, but the website's code refuses to send from a preview whatever its settings are.
 
 **Publish by merging pull request #20,** once its "taskmate-8ege" deploy preview is green. Do not publish an older preview of this work: one of them was built without two packages it needs, and every payment function in it crashes. To check any address, run `node tests/deployed.mjs https://…`. After merging, run it on `https://taskmate-8ege.netlify.app`. It must say that every function starts.
 
